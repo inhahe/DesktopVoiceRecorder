@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Media;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Shell;
 using VoiceRecorder.App.Infrastructure;
@@ -229,22 +230,32 @@ public partial class MainWindow : Window, IMainView
 
     private void OnAbout(object sender, RoutedEventArgs e) => new AboutWindow { Owner = this }.ShowDialog();
 
-    private void OnShortcuts(object sender, RoutedEventArgs e) => MessageBox.Show(this,
-        "Ctrl+R\tRecord\n" +
-        "Ctrl+P\tPause / resume\n" +
-        "Ctrl+S\tStop and save\n" +
-        "Ctrl+M\tMonitor input levels\n" +
-        "Ctrl+N\tEdit the next file name\n" +
-        "Alt+Down, F4\tIn the file name: list the remembered names\n" +
-        "Ctrl+F\tFilter the recordings\n" +
-        "Ctrl+,\tSettings\n" +
-        "F5\tRefresh the recordings\n\n" +
-        "In the recordings list:\n" +
-        "Enter\tOpen\n" +
-        "F2\tRename\n" +
-        "Del\tMove to the Recycle Bin\n" +
-        "Drag a recording onto another app or folder to copy it there.",
-        "Keyboard shortcuts", MessageBoxButton.OK, MessageBoxImage.None);
+    private void OnShortcuts(object sender, RoutedEventArgs e)
+    {
+        var settings = _vm.Settings;
+        var anywhere = !settings.GlobalHotkeys ? "\n\nSystem-wide shortcuts can be turned on in Settings."
+            : "\n\nAnywhere (set in Settings):\n"
+              + (settings.RecordStopHotkey.Length > 0 ? $"{settings.RecordStopHotkey}\tRecord, or stop and save\n" : "")
+              + (settings.PauseResumeHotkey.Length > 0 ? $"{settings.PauseResumeHotkey}\tPause / resume\n" : "");
+        MessageBox.Show(this,
+            "Ctrl+R\tRecord\n" +
+            "Ctrl+P\tPause / resume\n" +
+            "Ctrl+S\tStop and save\n" +
+            "Ctrl+M\tMonitor input levels\n" +
+            "Ctrl+N\tEdit the next file name\n" +
+            "Alt+Down, F4\tIn the file name: list the remembered names\n" +
+            "Ctrl+F\tFilter the recordings\n" +
+            "Ctrl+,\tSettings\n" +
+            "F5\tRefresh the recordings\n\n" +
+            "In the recordings list:\n" +
+            "Enter\tPlay\n" +
+            "Space\tPlay / pause\n" +
+            "F2\tRename\n" +
+            "Del\tMove to the Recycle Bin\n" +
+            "Drag a recording onto another app or folder to copy it there." +
+            anywhere.TrimEnd('\n'),
+            "Keyboard shortcuts", MessageBoxButton.OK, MessageBoxImage.None);
+    }
 
     private void OnGainDoubleClick(object sender, MouseButtonEventArgs e) => _vm.GainDb = 0;
 
@@ -258,8 +269,21 @@ public partial class MainWindow : Window, IMainView
 
     private void OnRecordingDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(RecordingsGrid, d) is DataGridRow) OpenRecording();
+        if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(RecordingsGrid, d) is DataGridRow) PlayRecording();
     }
+
+    private void OnPlayRecording(object sender, RoutedEventArgs e) => PlayRecording();
+
+    private void PlayRecording()
+    {
+        if (CurrentRecording is { } r) _ = _vm.Recordings.PlayAsync(r);
+    }
+
+    private void OnPlayPause(object sender, RoutedEventArgs e) => _ = _vm.Recordings.PlayOrPauseSelectedAsync();
+
+    private void OnScrubStarted(object sender, DragStartedEventArgs e) => _vm.Recordings.Player.IsScrubbing = true;
+
+    private void OnScrubCompleted(object sender, DragCompletedEventArgs e) => _vm.Recordings.Player.IsScrubbing = false;
 
     private void OnOpenRecording(object sender, RoutedEventArgs e) => OpenRecording();
 
@@ -330,7 +354,11 @@ public partial class MainWindow : Window, IMainView
         switch (e.Key)
         {
             case Key.Enter:
-                OpenRecording();
+                PlayRecording();
+                e.Handled = true;
+                break;
+            case Key.Space:
+                _ = _vm.Recordings.PlayOrPauseSelectedAsync();
                 e.Handled = true;
                 break;
             case Key.F2:

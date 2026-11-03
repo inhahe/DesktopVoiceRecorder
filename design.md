@@ -16,6 +16,7 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   │                     │   └─> RecordingsViewModel (the recordings list, FileSystemWatcher)
   ├─ SpectrumView / LevelMeterView  (pull from Recorder every frame)
   ├─ TrayIcon, GlobalHotkeys  (MainWindow.Tray.cs: the notification area and system-wide shortcuts)
+  │  RecordingsViewModel ──owns──> PlayerViewModel ──> AudioPlayer (WasapiPlayer + PlaybackFeed + reader)
   ├─ SettingsWindow ──> SettingsViewModel (working copy, applied on OK)
   └─ FirstRunWindow, TextPromptWindow, AboutWindow
                      all persisted state ──> AppSettings (SettingsStore: JSON)
@@ -40,7 +41,8 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 | `wasapi-capture` (one per open stream, MTA) | Waits on WASAPI's event, copies each packet out | `ICaptureSink.OnAudio` → the engine's queue |
 | `capture-processing` (one per engine, MTA) | Starts the encoder; gain, clip count, meters, encode; ends the take | Volatile counters; failures posted to the UI |
 | `finish-take` (per stop) | Waits for the engine to drain and finalise | Posts the `StopReport` to the UI |
-| Thread pool | Device enumeration and probes, notification callbacks, recording lengths, free-space queries, folder listings | `InputsChanged`, posted to the UI; awaited results |
+| Thread pool | Device enumeration and probes, notification callbacks, recording lengths, free-space queries, folder listings, opening and closing a recording for the player | `InputsChanged`, posted to the UI; awaited results |
+| Player output (NAudio's, while playing) | Reads and decodes the recording, applies a seek handed over by the UI, feeds WASAPI | `Stopped`, posted to the UI |
 
 - **The Recorder is single-threaded by contract.** Every public member runs on the UI thread, and
   everything from elsewhere arrives through the `post` delegate (`Dispatcher.BeginInvoke`) before it
@@ -406,6 +408,34 @@ Windows' own confirmation is off, but not its warning for a file that can't be r
 (`FOF_WANTNUKEWARNING`): without it, a file on a network share or a drive with no Recycle Bin would
 be destroyed without a word.
 
+## The player
+
+`PlayerViewModel` holds one recording at a time for the bar under the list; `AudioPlayer` (Core)
+plays it to the default output through NAudio's `WasapiPlayer` in shared mode, following the
+default device when it changes (which is why the output is activated asynchronously).
+
+- **The readers.** `PlaybackSource` picks one by type. WAV goes through `WavReader`, which reads the
+  header with `WavLayout`, the parser `RecordingInfo` uses for lengths, so a take that was cut off
+  plays exactly the length the list shows. Ogg Opus goes through `OggOpusReader`: Concentus decodes
+  at 48 kHz, the pre-skip is dropped and the last whole page's granule ends it, so a sound plays at
+  the moment it was recorded. Opening indexes the page headers (bodies skipped); a seek starts from
+  the latest page that begins a fresh packet 80 ms or more before the target (RFC 7845's pre-roll)
+  and discards up to it, so seeks are sample-accurate. Packets split across pages (other writers
+  do it; this app's never does) are joined, a page failing its CRC is skipped, and a file cut off
+  mid-page ends at its last whole page. Anything else goes to Media Foundation.
+- **No waiting on the UI thread.** Opening reads the file (index included), so it runs on the pool;
+  closing waits for the output thread, which may be stuck on a dropped share, so it runs there too.
+  A seek isn't done in place: `PlaybackFeed` hands it to the output thread's next read, so the
+  reader is only ever used by that thread and the slider never blocks. Each open and close is
+  tracked; an open overtaken by another choice (or by a release) disposes what it opened.
+- **Renaming and deleting the recording that is playing.** Every reader shares delete access
+  (Media Foundation's too, measured), so a rename goes through under the open file and the player
+  plays on under the new name (`Renamed`). A delete first awaits `ReleaseAsync`, which waits for any
+  open or close of that file still under way, so nothing plays on from the Recycle Bin.
+- **Ending and failing.** At the end the bar shows the full length and Play starts again from the
+  beginning. An output that fails (the device removed and nothing to follow) closes the recording
+  but keeps it named, so the play button opens it afresh.
+
 ## Notification area and system-wide shortcuts
 
 Both belong to the window (`MainWindow.Tray.cs`), not the view model: they are ways of reaching the
@@ -450,6 +480,8 @@ once the window has a handle and again after Settings.
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
+| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |
 | `TrayIconTests` | The icon's pixels: straight alpha, the badge in its corner per state, the rest untouched. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |

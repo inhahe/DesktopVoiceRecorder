@@ -80,9 +80,13 @@ Paths are compared ignoring case throughout, as Windows does by default. In a fo
 sensitivity turned on (`fsutil file setCaseSensitiveInfo`, usually for WSL), two recordings whose
 names differ only in case are listed as one.
 
-## No in-app playback
+## What the player can't play
 
-Opening a recording plays it in the app Windows associates with its type. An Opus file needs a
-player that reads Ogg Opus: on the PC used for testing, Windows' own Media Foundation couldn't open
-`.opus` files at all, so it depends on what is installed (VLC, foobar2000, mpv and web browsers all
-play them). An in-app player would remove that dependency; the Opus decoder is already bundled.
+The player reads WAV and Ogg Opus itself and everything else through Media Foundation, so it plays
+what Windows can: not Ogg Vorbis (`.ogg` files that aren't Opus) on a stock install, and not Opus
+with more than two channels (this app records one or two). It says why in the player bar. It plays
+to Windows' default output device, following it when it changes; there is no choice of device.
+
+A damaged Ogg page is skipped; the audio after it plays a page's length early and the player's
+clock runs that much short, since the reader keeps time by what it decoded rather than by the
+pages' granule positions.

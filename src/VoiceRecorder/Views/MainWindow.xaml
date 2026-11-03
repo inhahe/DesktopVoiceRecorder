@@ -400,6 +400,52 @@
                     </DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Error}" Style="{StaticResource Note}" Margin="16,0,16,8"
                                Visibility="{Binding Error, Converter={StaticResource Present}}" />
+
+                    <!-- The player: what is loaded, play/pause, back to the start, and where it is. -->
+                    <Border DockPanel.Dock="Bottom" Margin="8,0,8,8" Padding="8,6" CornerRadius="6"
+                            Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Left" Click="OnPlayPause" Width="40" Height="34" Padding="0"
+                                    ToolTip="Play the selected recording, or pause (Space)" AutomationProperties.Name="Play or pause">
+                                <TextBlock FontFamily="{StaticResource Icons}" FontSize="14">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="&#xE768;" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Player.IsPlaying}" Value="True">
+                                                    <Setter Property="Text" Value="&#xE769;" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Button>
+                            <Button DockPanel.Dock="Left" Command="{Binding Player.StopCommand}" Width="40" Height="34" Padding="0" Margin="6,0,0,0"
+                                    ToolTip="Back to the start" AutomationProperties.Name="Stop playback">
+                                <TextBlock Text="&#xE71A;" FontFamily="{StaticResource Icons}" FontSize="14" />
+                            </Button>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Player.DurationText}" Style="{StaticResource Note}"
+                                       VerticalAlignment="Center" Margin="8,0,4,0" AutomationProperties.AutomationId="PlayerLength" />
+                            <Slider DockPanel.Dock="Right" Width="320" VerticalAlignment="Center" IsMoveToPointEnabled="True"
+                                    Minimum="0" Maximum="{Binding Player.DurationSeconds}" Value="{Binding Player.PositionSeconds}"
+                                    SmallChange="5" LargeChange="30" IsEnabled="{Binding Player.HasRecording}"
+                                    Thumb.DragStarted="OnScrubStarted" Thumb.DragCompleted="OnScrubCompleted"
+                                    AutomationProperties.Name="Playback position" />
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Player.PositionText}" Style="{StaticResource Note}"
+                                       VerticalAlignment="Center" Margin="4,0,8,0" AutomationProperties.AutomationId="PlayerPosition" />
+                            <StackPanel VerticalAlignment="Center" Margin="12,0,0,0">
+                                <TextBlock Text="{Binding Player.Title}" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="PlayerTitle"
+                                           Visibility="{Binding Player.Path, Converter={StaticResource Present}}" />
+                                <TextBlock Text="Select a recording and press Space (or the play button) to listen to it here."
+                                           Style="{StaticResource Note}" TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding Player.Path, Converter={StaticResource Present}, ConverterParameter=Invert}" />
+                                <TextBlock Text="Opening…" Style="{StaticResource Note}"
+                                           Visibility="{Binding Player.IsOpening, Converter={StaticResource BoolToVis}}" />
+                                <TextBlock Text="{Binding Player.Error}" Style="{StaticResource Warning}" TextWrapping="Wrap"
+                                           Visibility="{Binding Player.Error, Converter={StaticResource Present}}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
                     <DataGrid x:Name="RecordingsGrid" ItemsSource="{Binding View}" SelectedItem="{Binding Selected}"
                               AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended" SelectionUnit="FullRow"
                               HeadersVisibility="Column" GridLinesVisibility="None" CanUserResizeRows="False"
@@ -416,7 +462,8 @@
                         </DataGrid.Columns>
                         <DataGrid.ContextMenu>
                             <ContextMenu>
-                                <MenuItem Header="_Open" InputGestureText="Enter" Click="OnOpenRecording" />
+                                <MenuItem Header="_Play" InputGestureText="Enter" Click="OnPlayRecording" FontWeight="SemiBold" />
+                                <MenuItem Header="_Open in another app" Click="OnOpenRecording" />
                                 <MenuItem Header="Show in _folder" Click="OnRevealRecording" />
                                 <MenuItem Header="_Copy path" Click="OnCopyPath" />
                                 <Separator />

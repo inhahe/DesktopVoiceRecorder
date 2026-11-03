@@ -36,40 +36,7 @@ public static class RecordingInfo
     internal static TimeSpan? WavDuration(string path)
     {
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        Span<byte> head = stackalloc byte[12];
-        if (f.Read(head) < 12) return null;
-        var riff = System.Text.Encoding.ASCII.GetString(head[..4]);
-        if (riff is not ("RIFF" or "RF64") || System.Text.Encoding.ASCII.GetString(head[8..12]) != "WAVE") return null;
-
-        long? ds64Data = null;
-        var byteRate = 0;
-        Span<byte> chunk = stackalloc byte[8];
-        Span<byte> body = stackalloc byte[16];
-        while (f.Read(chunk) == 8)
-        {
-            var id = System.Text.Encoding.ASCII.GetString(chunk[..4]);
-            var size = BinaryPrimitives.ReadUInt32LittleEndian(chunk[4..]);
-            var payload = f.Position;
-            if (id == "ds64" && size >= 16)
-            {
-                f.ReadExactly(body);
-                ds64Data = (long)BinaryPrimitives.ReadUInt64LittleEndian(body[8..]); // the data size
-            }
-            else if (id == "fmt " && size >= 16)
-            {
-                f.ReadExactly(body);
-                byteRate = BinaryPrimitives.ReadInt32LittleEndian(body[8..]);
-            }
-            else if (id == "data")
-            {
-                if (byteRate <= 0) return null;
-                var onDisk = f.Length - payload;
-                long bytes = size == uint.MaxValue ? ds64Data ?? onDisk : size;
-                return TimeSpan.FromSeconds((double)Math.Min(bytes, onDisk) / byteRate);
-            }
-            f.Position = payload + size + (size & 1);
-        }
-        return null;
+        return WavLayout.Read(f) is { } wav ? TimeSpan.FromSeconds((double)wav.DataLength / wav.ByteRate) : null;
     }
 
     /// <summary>

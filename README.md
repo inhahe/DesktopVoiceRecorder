@@ -77,10 +77,15 @@ for a desktop rather than a phone.
   cut off by a crash or a power cut still opens, missing at most the last second. WAV files past
   4 GB become RF64 automatically.
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
-  kept up to date as files appear. Double-click to play in your usual player; right-click to show
-  in Explorer, copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that
-  can't go to the Recycle Bin (on a network share, say) isn't deleted without Windows asking first.
-  Drag recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**.
+  kept up to date as files appear. Right-click to open one in another app, show it in Explorer,
+  copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that can't go to the
+  Recycle Bin (on a network share, say) isn't deleted without Windows asking first. Drag
+  recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**.
+- **Player:** double-click a recording, or select it and press **Enter** or **Space**, to hear it
+  in the bar under the list: play and pause (**Space**), back to the start, and a position bar to
+  click or drag. It plays every format the app records, Opus included, which Windows itself may
+  not be able to open, and whatever else Windows can (MP3, AAC, FLAC). Renaming the recording that
+  is playing doesn't interrupt it; deleting it stops it.
 - **Storage estimate:** how many hours of audio fit in the save folder at the current settings.
 - **Microphone privacy:** if Windows' privacy settings block microphone access, the window says
   which switch to turn on and opens the right Settings page.
@@ -111,7 +116,8 @@ for a desktop rather than a phone.
 | Ctrl+F | Filter the recordings |
 | Ctrl+, | Settings |
 | F5 | Refresh the recordings |
-| Enter / F2 / Del | Open / rename / delete the selected recording |
+| Enter / Space | Play the selected recording / play or pause it |
+| F2 / Del | Rename / delete the selected recording |
 
 These work in the window. The system-wide ones (Ctrl+Alt+R and Ctrl+Alt+P unless you change them)
 work anywhere once turned on in Settings.

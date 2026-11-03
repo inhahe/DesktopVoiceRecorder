@@ -8,6 +8,25 @@ internal static class OggReader
 {
     public sealed record Page(byte Flags, long Granule, uint Serial, uint Sequence, bool CrcOk, List<byte[]> Packets);
 
+    /// <summary>Where a page is, what it is flagged and its granule, without joining packets.</summary>
+    public sealed record RawPage(int Offset, int Length, byte Flags, long Granule);
+
+    /// <summary>The pages of <paramref name="file"/> as they lie, for files that split packets across pages too.</summary>
+    public static List<RawPage> ReadRawPages(byte[] file)
+    {
+        var pages = new List<RawPage>();
+        var o = 0;
+        while (o + 27 <= file.Length)
+        {
+            Assert.Equal("OggS", System.Text.Encoding.ASCII.GetString(file, o, 4));
+            int segments = file[o + 26];
+            var length = 27 + segments + file.AsSpan(o + 27, segments).ToArray().Sum(b => b);
+            pages.Add(new RawPage(o, length, file[o + 5], BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(o + 6))));
+            o += length;
+        }
+        return pages;
+    }
+
     public static List<Page> ReadPages(byte[] file)
     {
         var pages = new List<Page>();

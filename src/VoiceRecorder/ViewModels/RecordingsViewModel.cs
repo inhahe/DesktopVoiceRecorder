@@ -6,6 +6,7 @@ using System.Windows.Data;
 using System.Windows.Threading;
 using VoiceRecorder.App.Infrastructure;
 using VoiceRecorder.Files;
+using VoiceRecorder.Playback;
 
 namespace VoiceRecorder.App.ViewModels;
 
@@ -95,9 +96,11 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private RecordingItem? _selected;
     private string? _error;
 
-    public RecordingsViewModel(Dispatcher dispatcher)
+    /// <param name="openPlayback">Opens a recording for the player; the real one unless a test gives another.</param>
+    public RecordingsViewModel(Dispatcher dispatcher, Func<string, Task<IPlayback>>? openPlayback = null)
     {
         _dispatcher = dispatcher;
+        Player = new PlayerViewModel(dispatcher, openPlayback);
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is RecordingItem r && (_filter.Length == 0 || r.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase));
         View.SortDescriptions.Add(new SortDescription(nameof(RecordingItem.Modified), ListSortDirection.Descending));
@@ -110,6 +113,23 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     }
 
     public ObservableCollection<RecordingItem> Items { get; } = [];
+
+    /// <summary>The player under the list.</summary>
+    public PlayerViewModel Player { get; }
+
+    /// <summary>Plays <paramref name="item"/> in the player; not the take being recorded.</summary>
+    public Task PlayAsync(RecordingItem item) => item.IsRecording ? Task.CompletedTask : Player.PlayAsync(item.Path);
+
+    /// <summary>
+    /// The play button and Space: plays the selected recording, or pauses or resumes it when it is
+    /// the one loaded. With nothing selected, pauses or resumes what is loaded.
+    /// </summary>
+    public Task PlayOrPauseSelectedAsync()
+    {
+        if (Selected is { IsRecording: false } item && !string.Equals(item.Path, Player.Path, StringComparison.OrdinalIgnoreCase))
+            return PlayAsync(item);
+        return Player.TogglePlayAsync();
+    }
 
     public ICollectionView View { get; }
 
@@ -347,13 +367,14 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             {
                 File.Move(source, target);
                 AppLog.Info($"Renamed {source} to {target}");
-                return null;
+                return (string?)null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 return e.Message;
             }
         });
+        if (result is null) Player.Renamed(source, target);
         Refresh();
         return result;
     }
@@ -367,6 +388,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     public async Task<string?> DeleteAsync(IEnumerable<RecordingItem> items, IntPtr owner)
     {
         var paths = items.Select(i => i.Path).ToList();
+        foreach (var path in paths) await Player.ReleaseAsync(path); // not to play on from the Recycle Bin
         var problem = await StaThread.Run(() =>
         {
             foreach (var path in paths)
@@ -391,5 +413,6 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     {
         _disposed = true;
         _watcher?.Dispose();
+        Player.Dispose();
     }
 }

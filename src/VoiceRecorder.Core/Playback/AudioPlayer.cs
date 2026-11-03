@@ -1,0 +1,168 @@
+using NAudio.Wave;
+
+namespace VoiceRecorder.Playback;
+
+/// <summary>One recording loaded for playback, as the window drives it.</summary>
+public interface IPlayback : IDisposable
+{
+    /// <summary>How long the recording is.</summary>
+    TimeSpan Duration { get; }
+
+    /// <summary>Where playback is: the last seek asked for until it is done, then what has been played.</summary>
+    TimeSpan Position { get; }
+
+    bool IsPlaying { get; }
+
+    void Play();
+
+    void Pause();
+
+    /// <summary>Moves to <paramref name="position"/>; playing or paused stays as it was. Returns at once.</summary>
+    void Seek(TimeSpan position);
+
+    /// <summary>
+    /// Playback stopped by itself: at the end of the recording (null), or because the output
+    /// failed (the device was removed, say). Raised on the output's own thread.
+    /// </summary>
+    event Action<Exception?>? Stopped;
+}
+
+/// <summary>
+/// Plays a recording to Windows' default output (following it if it changes), through WASAPI in
+/// shared mode. Opening reads the file, which can block, so <see cref="OpenAsync"/> belongs off the
+/// UI thread; the rest returns at once from any thread, except <see cref="Dispose"/>, which waits
+/// for the output thread (and so for a read stuck on a stalled drive).
+/// </summary>
+public sealed class AudioPlayer : IPlayback
+{
+    private readonly WaveStream _stream;
+    private readonly PlaybackFeed _feed;
+    private readonly WasapiPlayer _output;
+    private volatile bool _disposing;
+
+    private AudioPlayer(WaveStream stream, WasapiPlayer output)
+    {
+        _stream = stream;
+        _feed = new PlaybackFeed(stream);
+        _output = output;
+        _output.PlaybackStopped += OnPlaybackStopped;
+        _output.Init(_feed.ToWaveProvider());
+    }
+
+    /// <summary>
+    /// Opens <paramref name="path"/> and the default output, paused at the start. Reading the file
+    /// blocks before the first await. Following the default device, the output is activated
+    /// asynchronously (Windows' ActivateAudioInterfaceAsync), hence a task.
+    /// </summary>
+    public static async Task<AudioPlayer> OpenAsync(string path)
+    {
+        var stream = PlaybackSource.Open(path);
+        WasapiPlayer? output = null;
+        try
+        {
+            output = await new WasapiPlayerBuilder().WithSharedMode().WithEventSync().WithLatency(100)
+                .WithDefaultDeviceStreamRouting().BuildAsync();
+            return new AudioPlayer(stream, output);
+        }
+        catch
+        {
+            output?.Dispose();
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    public TimeSpan Duration => _stream.TotalTime;
+
+    public TimeSpan Position => _feed.Position;
+
+    public bool IsPlaying => _output.PlaybackState == PlaybackState.Playing;
+
+    public event Action<Exception?>? Stopped;
+
+    public void Play() => _output.Play();
+
+    public void Pause() => _output.Pause();
+
+    public void Seek(TimeSpan position) => _feed.Seek(position);
+
+    private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
+    {
+        if (!_disposing) Stopped?.Invoke(e.Exception);
+    }
+
+    public void Dispose()
+    {
+        _disposing = true;
+        _output.Dispose();
+        _stream.Dispose();
+    }
+}
+
+/// <summary>Chooses the reader for a recording by its type.</summary>
+public static class PlaybackSource
+{
+    /// <summary>
+    /// Opens <paramref name="path"/> for reading as audio: Ogg Opus and WAV by this app's own
+    /// readers (Windows may have no Opus decoder at all), everything else through Media Foundation.
+    /// Blocks on the drive.
+    /// </summary>
+    public static WaveStream Open(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is ".opus" or ".ogg" && OggOpusReader.TryOpen(path) is { } opus) return opus;
+        if (ext == ".wav" && WavReader.TryOpen(path) is { } wav) return wav;
+        return new MediaFoundationReader(path);
+    }
+}
+
+/// <summary>
+/// A stream's samples for the output thread, with seeks handed over rather than done in place: a
+/// seek is applied at the output thread's next read. So the stream is only ever used by that one
+/// thread, and the UI never waits on a read stuck on a stalled drive.
+/// </summary>
+internal sealed class PlaybackFeed : ISampleProvider
+{
+    private readonly WaveStream _stream;
+    private readonly ISampleProvider _samples;
+    private readonly int _rate;
+    private readonly int _channels;
+    private long _pendingSeek = -1; // frames; -1 when none
+    private long _frame; // frames handed to the output so far
+
+    public PlaybackFeed(WaveStream stream)
+    {
+        _stream = stream;
+        _samples = stream.ToSampleProvider();
+        _rate = stream.WaveFormat.SampleRate;
+        _channels = stream.WaveFormat.Channels;
+    }
+
+    public WaveFormat WaveFormat => _samples.WaveFormat;
+
+    public TimeSpan Position
+    {
+        get
+        {
+            var pending = Interlocked.Read(ref _pendingSeek);
+            return TimeSpan.FromSeconds((double)(pending >= 0 ? pending : Interlocked.Read(ref _frame)) / _rate);
+        }
+    }
+
+    public void Seek(TimeSpan position) =>
+        Interlocked.Exchange(ref _pendingSeek, Math.Max(0, (long)(position.TotalSeconds * _rate)));
+
+    public int Read(Span<float> buffer)
+    {
+        var seek = Interlocked.Exchange(ref _pendingSeek, -1);
+        if (seek >= 0)
+        {
+            var block = _stream.WaveFormat.BlockAlign;
+            _stream.Position = Math.Min(seek * block, _stream.Length / block * block);
+            Interlocked.Exchange(ref _frame, _stream.Position / block);
+        }
+        var read = _samples.Read(buffer);
+        Interlocked.Add(ref _frame, read / _channels);
+        return read;
+    }
+}
