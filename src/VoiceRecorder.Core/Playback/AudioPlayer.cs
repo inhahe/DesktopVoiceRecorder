@@ -112,7 +112,38 @@ public static class PlaybackSource
         var ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext is ".opus" or ".ogg" && OggOpusReader.TryOpen(path) is { } opus) return opus;
         if (ext == ".wav" && WavReader.TryOpen(path) is { } wav) return wav;
-        return new MediaFoundationReader(path);
+        var reader = new MediaFoundationReader(path);
+        // An .m4a cut off mid-recording plays, but Media Foundation can't say how long it is.
+        if (reader.Length == 0 && ext is ".m4a" or ".mp4" && Files.Mp4Fragments.Duration(path) is { } length)
+            return new KnownLength(reader, length);
+        return reader;
+    }
+
+    /// <summary>A reader with the length it couldn't find itself; the rest is the reader's.</summary>
+    private sealed class KnownLength(WaveStream inner, TimeSpan length) : WaveStream
+    {
+        private readonly long _length = (long)(length.TotalSeconds * inner.WaveFormat.AverageBytesPerSecond)
+            / inner.WaveFormat.BlockAlign * inner.WaveFormat.BlockAlign;
+
+        public override WaveFormat WaveFormat => inner.WaveFormat;
+
+        public override long Length => _length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }
 

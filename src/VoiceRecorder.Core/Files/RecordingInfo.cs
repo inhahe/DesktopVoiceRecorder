@@ -12,7 +12,8 @@ public static class RecordingInfo
     /// <summary>
     /// The length of the audio in <paramref name="path"/>, or null when it can't be told. WAV
     /// (including RF64, and a header whose sizes were never filled in) and Ogg Opus are read
-    /// directly; anything else is asked of Media Foundation.
+    /// directly; anything else is asked of Media Foundation, and an MP4 it gives no length (one
+    /// recorded in fragments and cut off before its end) is measured from its fragments.
     /// </summary>
     public static TimeSpan? Duration(string path)
     {
@@ -23,6 +24,7 @@ public static class RecordingInfo
             {
                 ".wav" => WavDuration(path),
                 ".opus" or ".ogg" => OggOpusDuration(path) ?? MediaFoundationDuration(path),
+                ".m4a" or ".mp4" => MediaFoundationDuration(path) is { } d && d > TimeSpan.Zero ? d : Mp4Fragments.Duration(path),
                 _ => MediaFoundationDuration(path),
             };
         }

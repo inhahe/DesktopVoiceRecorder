@@ -1,17 +1,20 @@
 # Known issues and technical debt
 
-## An M4A cut off before it is finished won't play
+## An M4A cut off by a crash loses more than WAV or Opus
 
-MP4 writes its index (`moov`) at the end, so an `.m4a` whose recording never reaches `Finish`
-(the process killed, the PC losing power) has no index and won't play without a repair tool. The
-app finishes the file in every case it gets the chance to: Stop, an error, low disk space, Windows
-logging off or shutting down, the window closing, an unhandled exception. WAV and Opus survive the
-cases it doesn't get (see design.md, *A take keeps what it captured*); for long recordings where
-that matters, use one of them.
+An `.m4a` is recorded as fragmented MP4, so one cut off by a crash plays (see design.md, *A take
+keeps what it captured*), but Media Foundation hands the fragments to the file in bursts and
+can't be asked to flush them, so it loses the last two or three seconds, against at most one for
+WAV and Opus. Nor is it flushed to the disk itself, so a power cut can lose more than a crash.
 
-The proper fix would be fragmented MP4 (`MFTranscodeContainerType_FMPEG4`), which writes a
-playable fragment at a time. Not tried yet: it needs checking that Windows' own player, and others,
-read fragmented `.m4a` files.
+A take that did finish is rewritten as a plain MP4. Should that fail (not enough free space for the
+copy, a drive that stops taking writes, or Media Foundation not finishing within the time limit),
+the take stays fragmented. Media Foundation and ffmpeg-based players read that; a player that only
+reads plain MP4 wouldn't, and none such was at hand to try. The log names the file.
+
+A cut-off fragmented file shows its length in the list (read from its fragments); a cut-off WMA,
+which plays up to its last packet, shows 0:00, since Media Foundation doesn't report its length
+and the app doesn't read ASF itself.
 
 ## HE-AAC isn't offered
 

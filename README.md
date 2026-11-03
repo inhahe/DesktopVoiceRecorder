@@ -72,10 +72,12 @@ for a desktop rather than a phone.
   same happens when Windows shuts down or logs off mid-recording, or the drive is almost full (the
   recording stops with 64 MB to spare, so the file can still be finished). A take stopped before
   any audio arrived leaves no file behind.
-- **Crash-safe WAV and Opus:** a WAV recording rewrites its header with the true size every second,
+- **Crash-safe recordings:** a WAV recording rewrites its header with the true size every second,
   and an Opus recording writes a page every second, each flushed all the way to disk, so a recording
-  cut off by a crash or a power cut still opens, missing at most the last second. WAV files past
-  4 GB become RF64 automatically.
+  cut off by a crash or a power cut still opens, missing at most the last second. An M4A recording
+  is written in fragments while it records (and made an ordinary M4A when it ends), so one cut off
+  by a crash still plays, missing at most the last two or three seconds. WAV files past 4 GB become
+  RF64 automatically.
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
   kept up to date as files appear. Right-click to open one in another app, show it in Explorer,
   copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that can't go to the

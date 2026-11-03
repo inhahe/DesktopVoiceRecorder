@@ -390,7 +390,25 @@ it runs at, so here it is read, not guessed.
   stream up to its last page. `Finish` pushes the encoder's lookahead out with silence and sets the final granule to
   the exact captured length, so decoders trim the padding (ffmpeg decodes a 48 kHz take to the exact
   sample count).
-- **M4A doesn't**: its index is written at the end. See `known-issues.md`.
+- **M4A survives too, by being recorded in fragments.** A plain MP4's index (`moov`) is written
+  at the end, so one cut off before it is unplayable, even by ffmpeg. The sink writer is created
+  for fragmented MP4 instead (`MFTranscodeContainerType_FMPEG4`): a `moof`+`mdat` fragment about
+  every third of a second, which Media Foundation hands to the file in bursts, the first after 2 to
+  2.5 s, then every 0.5 to 1.5 s (measured), so a crash loses the last two or three seconds. A copy
+  of a take as it stood at any moment (what a crash leaves) plays in Media Foundation and ffmpeg;
+  so does a take whose writes started failing (the encoder then throws, and the recorder keeps it).
+  Media Foundation reports such a file as 0 long, so `Mp4Fragments` reads its length from the
+  fragments' sample durations (the list's length, and the player's via `PlaybackSource`).
+- **A finished M4A is made plain again** (`Mp4Remux`, from `Finish`): a source reader hands the
+  encoded samples, undecoded, to a second sink writer making a plain MP4 beside it (`.m4a.remux`),
+  which replaces the take only once it is finished and as long as the samples copied. It needs the
+  file's size again in free space, so it is skipped when there isn't that (plus 64 MB) on the drive.
+  Media Foundation accepts an output it can't create without a word and then waits for ever (in
+  `WriteSample`'s throttling or in `Finalize`), so the copy's file is created by .NET first, which
+  fails at once, and the whole copy runs on its own thread under a time limit (30 s plus a second
+  per MB); past it, the take finishes as it is and the copy, should it ever end, leaves it alone.
+  Whenever the rewrite doesn't happen, the take stays fragmented, which plays as well, and the log
+  says why.
 
 ## The recordings list
 
@@ -480,6 +498,7 @@ once the window has a handle and again after Settings.
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
 | `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |

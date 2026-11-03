@@ -3,8 +3,9 @@ using System.Runtime.InteropServices;
 namespace VoiceRecorder.Interop;
 
 // Classic COM interop for the slice of Media Foundation the AAC and WMA encoders use: the sink
-// writer, media types, samples and buffers, and the encoder output-type enumeration. NAudio has
-// these too, but keeps them internal.
+// writer, the source reader (for rewriting a fragmented .m4a as a plain one), media types, samples
+// and buffers, and the encoder output-type enumeration. NAudio has these too, but keeps them
+// internal.
 //
 // A [ComImport] interface can't inherit its base's vtable slots, so IMFMediaType and IMFSample
 // repeat IMFAttributes' 30 methods first, in order. Only the order matters to COM; the names and
@@ -165,6 +166,24 @@ internal interface IMFSinkWriter
     void GetStatistics(int streamIndex, IntPtr statistics);
 }
 
+[ComImport, Guid("70ae66f2-c809-4e4f-8915-bdcb406b7993"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMFSourceReader
+{
+    void GetStreamSelection(int streamIndex, [MarshalAs(UnmanagedType.Bool)] out bool selected);
+    void SetStreamSelection(int streamIndex, [MarshalAs(UnmanagedType.Bool)] bool selected);
+    void GetNativeMediaType(int streamIndex, int mediaTypeIndex, out IMFMediaType mediaType);
+    void GetCurrentMediaType(int streamIndex, out IMFMediaType mediaType);
+    void SetCurrentMediaType(int streamIndex, IntPtr reserved, IMFMediaType mediaType);
+    void SetCurrentPosition([In] ref Guid timeFormat, IntPtr position);
+
+    /// <param name="sample">Null at the end of the stream, and for a gap.</param>
+    void ReadSample(int streamIndex, int controlFlags, out int actualStreamIndex, out int streamFlags, out long timestamp, out IMFSample? sample);
+
+    void Flush(int streamIndex);
+    void GetServiceForStream(int streamIndex, [In] ref Guid service, [In] ref Guid iid, out IntPtr obj);
+    void GetPresentationAttribute(int streamIndex, [In] ref Guid attribute, IntPtr value);
+}
+
 [ComImport, Guid("5BC8A76B-869A-46a3-9B03-FA218A66AEBE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMFCollection
 {
@@ -224,6 +243,33 @@ internal static class MF
     [DllImport("mfreadwrite.dll", ExactSpelling = true, PreserveSig = false)]
     public static extern void MFCreateSinkWriterFromURL(
         [MarshalAs(UnmanagedType.LPWStr)] string url, IntPtr byteStream, IMFAttributes? attributes, out IMFSinkWriter sinkWriter);
+
+    /// <summary>Opens a file as an IMFByteStream.</summary>
+    [DllImport("mfplat.dll", ExactSpelling = true, PreserveSig = false)]
+    public static extern void MFCreateFile(int accessMode, int openMode, int flags,
+        [MarshalAs(UnmanagedType.LPWStr)] string url, out IntPtr byteStream);
+
+    /// <summary>MF_ACCESSMODE_WRITE.</summary>
+    public const int AccessWrite = 2;
+
+    /// <summary>MF_OPENMODE_DELETE_IF_EXIST.</summary>
+    public const int OpenReplacing = 4;
+
+    [DllImport("mfreadwrite.dll", ExactSpelling = true, PreserveSig = false)]
+    public static extern void MFCreateSourceReaderFromURL(
+        [MarshalAs(UnmanagedType.LPWStr)] string url, IMFAttributes? attributes, out IMFSourceReader sourceReader);
+
+    /// <summary>MF_SOURCE_READER_FIRST_AUDIO_STREAM.</summary>
+    public const int FirstAudioStream = unchecked((int)0xFFFFFFFD);
+
+    /// <summary>MF_SOURCE_READER_ALL_STREAMS.</summary>
+    public const int AllStreams = unchecked((int)0xFFFFFFFE);
+
+    /// <summary>MF_SOURCE_READERF_ERROR, in ReadSample's stream flags.</summary>
+    public const int ReadError = 0x1;
+
+    /// <summary>MF_SOURCE_READERF_ENDOFSTREAM, in ReadSample's stream flags.</summary>
+    public const int EndOfStream = 0x2;
 
     /// <summary>Releases a COM object now rather than whenever the GC gets to it.</summary>
     public static void Release(object? comObject)

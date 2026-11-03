@@ -15,7 +15,9 @@ namespace VoiceRecorder.Encoders;
 /// <see cref="MediaFoundationTypes"/>), used as it comes: a WMA type carries codec private data
 /// that a hand-built type would lack. Input is 16-bit PCM at the same rate and channel count; neither
 /// encoder resamples, which is why the capture engine converts to the recording's rate first.
-/// An .m4a only becomes playable when <see cref="Finish"/> writes its index; see known-issues.md.
+/// An .m4a is written as fragmented MP4, a fragment about every third of a second, so one cut off
+/// before <see cref="Finish"/> (the process killed) still plays up to its last fragment; Finish
+/// then rewrites it as a plain MP4 (<see cref="Mp4Remux"/>), the layout every player reads.
 /// </remarks>
 public sealed class MediaFoundationEncoder(AudioFormatSpec spec, string path) : IPcmEncoder
 {
@@ -108,6 +110,8 @@ public sealed class MediaFoundationEncoder(AudioFormatSpec spec, string path) : 
         {
             MF.Release(writer);
         }
+        if (spec.Format == AudioFormat.M4a && Mp4Remux.ToPlain(Path) is { } problem)
+            AppLog.Error($"Left {Path} as fragmented MP4, which plays in fewer players: {problem}");
     }
 
     public void Abort()
@@ -162,7 +166,8 @@ internal static class MediaFoundationTypes
     /// <summary>The encoder subtype and container for a Media Foundation format.</summary>
     public static (Guid Subtype, Guid Container) Profile(AudioFormat format) => format switch
     {
-        AudioFormat.M4a => (AudioSubtypes.MFAudioFormat_AAC, TranscodeContainerTypes.MFTranscodeContainerType_MPEG4),
+        // Fragmented while recording, so a take cut off by a crash still plays; made plain when finished.
+        AudioFormat.M4a => (AudioSubtypes.MFAudioFormat_AAC, TranscodeContainerTypes.MFTranscodeContainerType_FMPEG4),
         AudioFormat.Wma => (AudioSubtypes.MFAudioFormat_WMAudioV8, TranscodeContainerTypes.MFTranscodeContainerType_ASF),
         _ => throw new ArgumentOutOfRangeException(nameof(format), "Not a Media Foundation format."),
     };
