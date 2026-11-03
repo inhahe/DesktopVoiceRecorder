@@ -73,8 +73,8 @@ public sealed class SpectrumView : MeterView
 
     protected override bool OnFrame(TimeSpan renderingTime)
     {
-        var targets = IsActive && Source is { } s ? s.SpectrumBands : [];
-        var n = Source?.Analyzer.BandCount ?? targets.Length;
+        var targets = IsActive && Source is { } s ? s.TakeSpectrumBands() : [];
+        var n = Source?.SpectrumBandCount ?? targets.Length;
         if (_display.Length != n) _display = new float[n];
         var moving = false;
         for (var i = 0; i < n; i++)
@@ -152,15 +152,14 @@ public sealed class SpectrumView : MeterView
     private (int Band, FormattedText Text)[] Axis()
     {
         if (_axis is not null) return _axis;
-        if (Source is not { } source) return [];
-        var edges = source.Analyzer.BandEdgeBins;
-        var binHz = (double)SampleRate / SpectrumAnalyzer.FftSize;
+        if (Source is not { } source || SampleRate < SpectrumAnalyzer.UpdatesPerSecond) return [];
+        var edges = SpectrumAnalyzer.BandEdgesHz(SampleRate, source.SpectrumBandCount);
         var marks = new List<(int, FormattedText)>();
         foreach (var (hz, label) in AxisMarks)
         {
             if (hz > SampleRate / 2.0) continue;
-            for (var b = 0; b < edges.Count - 1; b++)
-                if (edges[b] * binHz <= hz && hz < edges[b + 1] * binHz)
+            for (var b = 0; b < edges.Length - 1; b++)
+                if (edges[b] <= hz && hz < edges[b + 1])
                 {
                     marks.Add((b, Text(label, 10, Theme(TextBrushProperty))));
                     break;

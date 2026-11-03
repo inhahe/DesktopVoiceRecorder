@@ -55,13 +55,14 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     public CaptureEngine(int sampleRate, int channels, IPcmEncoder? encoder, SpectrumAnalyzer analyzer, LevelMeter meter,
         Action<ICaptureStream, Exception> onStreamEnded, Action<Exception> onEncoderFailed)
     {
+        SampleRate = sampleRate;
         Channels = channels;
         _encoder = encoder;
         _analyzer = analyzer;
         _meter = meter;
         _onStreamEnded = onStreamEnded;
         _onEncoderFailed = onEncoderFailed;
-        _analyzer.Reset(sampleRate);
+        _analyzer.Reset();
         _meter.Reset();
         _thread = new Thread(Run) { Name = "capture-processing", IsBackground = true, Priority = ThreadPriority.AboveNormal };
         _thread.SetApartmentState(ApartmentState.MTA);
@@ -74,6 +75,9 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
             ExceptionDispatchInfo.Throw(error);
         }
     }
+
+    /// <summary>The rate the capture stream delivers, and the encoder writes, in frames per second.</summary>
+    public int SampleRate { get; }
 
     public int Channels { get; }
 
@@ -144,7 +148,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
                     Interlocked.Exchange(ref _lastClipTicks, Environment.TickCount64);
                 }
                 _meter.Add(samples, Channels);
-                _analyzer.Push(samples, Channels);
+                _analyzer.Push(samples, Channels, SampleRate);
                 _encoder?.Encode(samples);
                 Interlocked.Add(ref _frames, length / Channels);
             }

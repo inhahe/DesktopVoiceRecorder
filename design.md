@@ -283,12 +283,23 @@ it runs at, so here it is read, not guessed.
 - `LevelMeter` accumulates each channel's peak on the processing thread; the meter control takes the
   peaks once per frame, so no peak between frames is missed. Bars rise at once and fall at 26 dB/s,
   with a 1.5 s peak hold.
-- `SpectrumAnalyzer`: 2048-point Hann-windowed FFT, 48 log-spaced bands from bin 2, 70 dB range.
-  It analyses 60 times per second *of audio*, inside a buffer when the buffer is longer, so neither
-  the buffer size nor the sample rate changes how fast the bars move; a band that stops rising falls
-  to 1% in 0.3 s. Smoothing is `max(new, old × decay)`. The Android app's
-  `new > old ? new : old × decay` dropped a steady tone by a whole decay step whenever a frame read
-  a hair lower; a test of a full-scale tone caught it here.
+- `SpectrumAnalyzer`: 48 log-spaced bands from bin 2 to the top, 70 dB range. Smoothing is
+  `max(new, old × decay)`, so a steady tone that reads a hair lower than last time never drops a
+  decay step; a band that stops rising falls to 1% in 0.3 s. What the bars show depends neither on
+  how the audio arrives nor on the rate (the Android app's analyzer works the same way):
+  - it analyses 60 times per second *of audio*, at fixed points in it, inside a buffer when the
+    buffer is longer;
+  - each analysis looks at a fixed length of time, `WindowSeconds` (2048 frames at 48 kHz),
+    Hann-windowed and zero-padded to a power of two for the FFT, so a sound that stops lets go of
+    the bars as quickly at 8 kHz as at 192 kHz;
+  - the window is at least two hops long, so consecutive windows overlap by half or more and every
+    sample weighs at least 0.5 in one of them; with less overlap a click between two windows all
+    but vanishes;
+  - the view takes the peak of each band since its previous read (`TakeBands`), so a short sound
+    reaches its full height even when several analyses fall between two frames, as when the
+    processing thread catches up after a stall.
+
+  The rate comes with every `Push`, and a new one starts the meter afresh.
 - **The meters are cleared on the processing thread,** in order: `ResetMeters` queues a marker
   behind the audio already captured. Cleared from the UI thread, audio still in the queue would
   light them again, and the analyzer's arrays would be written by two threads at once.
@@ -367,7 +378,7 @@ be destroyed without a word.
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one, settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
-| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (including its timing being independent of buffer size and rate) and FFT, the level meter. |
+| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held, a short sound at full height and the bars falling alike whatever the buffer size; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the
 encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be

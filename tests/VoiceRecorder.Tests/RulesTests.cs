@@ -1,3 +1,4 @@
+using System.Numerics;
 using VoiceRecorder.Audio;
 using VoiceRecorder.Capture;
 using VoiceRecorder.Devices;
@@ -322,11 +323,20 @@ public class CaptureModeTests
 
 public class SpectrumAnalyzerTests
 {
+    /// <summary>Pushes <paramref name="samples"/> in pieces of <paramref name="chunkFrames"/>, calling <paramref name="after"/> after each.</summary>
+    private static void PushInChunks(SpectrumAnalyzer a, float[] samples, int rate, int chunkFrames, int channels = 1, Action? after = null)
+    {
+        for (var i = 0; i < samples.Length; i += chunkFrames * channels)
+        {
+            a.Push(samples.AsSpan(i, Math.Min(chunkFrames * channels, samples.Length - i)), channels, rate);
+            after?.Invoke();
+        }
+    }
+
     private static float[] Run(SpectrumAnalyzer a, float[] samples, int channels = 1)
     {
-        for (var i = 0; i < samples.Length; i += 480 * channels)
-            a.Push(samples.AsSpan(i, Math.Min(480 * channels, samples.Length - i)), channels);
-        return a.Bands;
+        PushInChunks(a, samples, 48000, 480, channels);
+        return a.TakeBands();
     }
 
     [Fact]
@@ -353,32 +363,83 @@ public class SpectrumAnalyzerTests
         Assert.InRange(bands.Max(), 0.9f, 1f);
     }
 
-    /// <summary>The bar of a tone that stops, after <paramref name="silentSeconds"/> of silence.</summary>
-    private static float AfterSilence(int sampleRate, int chunkFrames, double silentSeconds)
+    /// <summary>
+    /// A steady tone reads steadily: one that reads a hair lower than last time must not drop the
+    /// bar by a whole decay step. The tone advances a fraction of a cycle per hop, so successive
+    /// analyses see it at different phases, and the pieces are shorter than a hop, so each reading
+    /// comes from one analysis.
+    /// </summary>
+    [Fact]
+    public void A_steady_tone_holds_its_level()
     {
         var a = new SpectrumAnalyzer();
-        a.Reset(sampleRate);
-        var tone = TestAudio.Sine(sampleRate / 2, 1, sampleRate, 1000, 0.8f);
-        var silence = new float[(int)(sampleRate * silentSeconds)];
-        foreach (var signal in new[] { tone, silence })
-            for (var i = 0; i < signal.Length; i += chunkFrames)
-                a.Push(signal.AsSpan(i, Math.Min(chunkFrames, signal.Length - i)), 1);
-        return a.Bands.Max();
+        var readings = new List<float>();
+        var band = -1;
+        long seen = 0;
+        PushInChunks(a, TestAudio.Sine(48000, 1, 48000, 1010, 0.8f), 48000, 256, after: () =>
+        {
+            var bands = a.TakeBands();
+            if (a.Analyses == seen) return;
+            seen = a.Analyses;
+            if (band < 0) band = Array.IndexOf(bands, bands.Max());
+            readings.Add(bands[band]);
+        });
+        Assert.True(readings.Count > 30 && readings.Max() > 0.5f, $"{readings.Count} readings, max {readings.DefaultIfEmpty().Max()}");
+        // A decay step is over 20%; the tone's own wobble is far below 1%.
+        Assert.True(readings.Min() > readings.Max() * 0.99f, $"a steady tone's bar dipped from {readings.Max()} to {readings.Min()}");
     }
 
     /// <summary>
-    /// How fast the bars fall doesn't depend on how the audio is cut into buffers: one analysis per
-    /// buffer made big buffers fall several times slower than small ones.
+    /// The bar of a tone that stops, after <paramref name="silentSeconds"/> of silence and then one
+    /// more analysis, read on its own.
     /// </summary>
+    private static float AfterSilence(int sampleRate, int chunkFrames, double silentSeconds)
+    {
+        var a = new SpectrumAnalyzer();
+        PushInChunks(a, TestAudio.Sine(sampleRate / 2, 1, sampleRate, 1000, 0.8f), sampleRate, chunkFrames);
+        PushInChunks(a, new float[(int)(sampleRate * silentSeconds)], sampleRate, chunkFrames);
+        a.TakeBands();
+        var before = a.Analyses;
+        var hop = sampleRate / SpectrumAnalyzer.UpdatesPerSecond;
+        a.Push(new float[hop], 1, sampleRate);
+        Assert.Equal(before + 1, a.Analyses);
+        return a.TakeBands().Max();
+    }
+
+    /// <summary>How fast the bars fall doesn't depend on how the audio is cut into buffers.</summary>
     [Theory]
     [InlineData(48000)]
     [InlineData(16000)]
     public void Bars_fall_at_the_same_speed_whatever_the_buffer_size(int rate)
     {
-        var reference = AfterSilence(rate, rate / 100, 0.2);
+        var reference = AfterSilence(rate, rate / 100, 0.1);
         Assert.InRange(reference, 0.01f, 0.6f); // falling, not gone
-        Assert.Equal(reference, AfterSilence(rate, rate / 10, 0.2), 3);
-        Assert.Equal(reference, AfterSilence(rate, 7, 0.2), 3);
+        Assert.Equal(reference, AfterSilence(rate, rate / 10, 0.1), 3);
+        Assert.Equal(reference, AfterSilence(rate, 7, 0.1), 3);
+    }
+
+    /// <summary>
+    /// A short sound reaches its full height on screen however many analyses fall between two
+    /// reads: the reader takes the peak since its last read, not the latest analysis, which after a
+    /// burst of them has already decayed.
+    /// </summary>
+    [Fact]
+    public void A_short_sound_shows_at_full_height_however_many_analyses_a_read_spans()
+    {
+        // Half a second of silence with 5 ms of tone early in its second 100 ms.
+        var pcm = new float[24000];
+        TestAudio.Sine(240, 1, 48000, 2000, 0.8f).CopyTo(pcm, 4800 + 500);
+        float Shown(int chunkFrames)
+        {
+            var a = new SpectrumAnalyzer();
+            var highest = 0f;
+            PushInChunks(a, pcm, 48000, chunkFrames, after: () => highest = Math.Max(highest, a.TakeBands().Max()));
+            return highest;
+        }
+        var reference = Shown(64);
+        Assert.True(reference > 0.5f, $"the sound should light the meter: {reference}");
+        Assert.Equal(reference, Shown(800), 3);
+        Assert.Equal(reference, Shown(4800), 3);
     }
 
     /// <summary>Nor on the sample rate: the analyses come at a fixed rate per second of audio.</summary>
@@ -387,30 +448,71 @@ public class SpectrumAnalyzerTests
     [InlineData(16000)]
     [InlineData(48000)]
     [InlineData(96000)]
+    [InlineData(192000)]
     public void Analyses_come_at_a_fixed_rate_per_second_of_audio(int rate)
     {
         var a = new SpectrumAnalyzer();
-        a.Reset(rate);
-        var signal = TestAudio.Sine(rate * 2, 1, rate, 440);
-        var updates = 0;
-        var last = a.Bands;
-        for (var i = 0; i < signal.Length; i += 32)
-        {
-            a.Push(signal.AsSpan(i, Math.Min(32, signal.Length - i)), 1);
-            if (!ReferenceEquals(a.Bands, last)) updates++;
-            last = a.Bands;
-        }
+        PushInChunks(a, TestAudio.Sine(rate * 2, 1, rate, 440), rate, 333);
         // Two seconds, less the time the window takes to fill.
-        var expected = (2.0 - (double)SpectrumAnalyzer.FftSize / rate) * SpectrumAnalyzer.UpdatesPerSecond;
-        Assert.InRange(updates, expected - 2, expected + 2);
+        var expected = (2.0 - (double)SpectrumAnalyzer.WindowLengthFor(rate) / rate) * SpectrumAnalyzer.UpdatesPerSecond;
+        Assert.InRange(a.Analyses, expected - 2, expected + 2);
+    }
+
+    /// <summary>
+    /// Or how long the bars stay up once a sound stops: the window is a fixed length of time, so a
+    /// tone that ends lets go of them as quickly at 8 kHz as at 192 kHz.
+    /// </summary>
+    [Fact]
+    public void Bars_let_go_as_quickly_at_every_rate()
+    {
+        static int MsToHalf(int rate)
+        {
+            var a = new SpectrumAnalyzer();
+            PushInChunks(a, TestAudio.Sine(rate * 2, 1, rate, 1000, 0.8f), rate, rate / 100);
+            var steady = a.TakeBands().Max();
+            var ms = new float[rate / 1000];
+            for (var elapsed = 1; elapsed <= 2000; elapsed++)
+            {
+                a.Push(ms, 1, rate);
+                if (a.TakeBands().Max() < steady / 2) return elapsed;
+            }
+            return -1;
+        }
+        var reference = MsToHalf(48000);
+        Assert.True(reference > 0, $"the bars should fall: {reference} ms");
+        // Within one analysis: where the tone ends against the analyses differs with the rate.
+        var tolerance = 1000 / SpectrumAnalyzer.UpdatesPerSecond + 3;
+        foreach (var rate in new[] { 8000, 16000, 44100, 96000, 192000 })
+        {
+            var took = MsToHalf(rate);
+            Assert.True(Math.Abs(took - reference) <= tolerance, $"{rate} Hz took {took} ms to fall to half, 48 kHz {reference} ms");
+        }
+    }
+
+    /// <summary>At every rate offered, consecutive windows overlap by half or more, so no sound slips between them.</summary>
+    [Fact]
+    public void Windows_overlap_at_every_rate()
+    {
+        foreach (var rate in AudioFormatSpec.SampleRateCandidates)
+        {
+            var window = SpectrumAnalyzer.WindowLengthFor(rate);
+            var hop = rate / SpectrumAnalyzer.UpdatesPerSecond;
+            Assert.True(window >= 2 * hop, $"{rate} Hz: a {window}-frame window for a {hop}-frame hop");
+            var fft = SpectrumAnalyzer.FftSizeFor(rate);
+            Assert.True(fft >= window && BitOperations.IsPow2(fft), $"{rate} Hz: FFT of {fft} for a {window}-frame window");
+            new SpectrumAnalyzer().Push(new float[1], 1, rate); // and the analyzer takes the rate (it checks the same)
+        }
     }
 
     [Fact]
-    public void Band_edges_increase_and_stay_in_range()
+    public void Band_edges_increase_and_end_at_the_top()
     {
-        var edges = new SpectrumAnalyzer(48).BandEdgeBins;
-        for (var i = 1; i < edges.Count; i++) Assert.True(edges[i] > edges[i - 1]);
-        Assert.Equal(SpectrumAnalyzer.FftSize / 2, edges[^1]);
+        foreach (var rate in new[] { 8000, 48000, 192000 })
+        {
+            var edges = SpectrumAnalyzer.BandEdgesHz(rate, 48);
+            for (var i = 1; i < edges.Length; i++) Assert.True(edges[i] > edges[i - 1], $"{rate} Hz, edge {i}");
+            Assert.Equal(rate / 2.0, edges[^1]);
+        }
     }
 
     [Fact]

@@ -188,10 +188,14 @@ public sealed class Recorder : IDisposable
     /// <summary>The processing asked for when the open stream was opened: the take's own mode while recording.</summary>
     public CaptureMode? RequestedMode => _stream is null ? null : State == RecorderState.Recording ? _takeMode : CaptureMode;
 
-    /// <summary>Latest spectrum bands (0..1); flat when nothing is being captured.</summary>
-    public float[] SpectrumBands => _analyzer.Bands;
+    /// <summary>
+    /// The spectrum's bands (0..1), each at its peak since the previous call; flat when nothing is
+    /// being captured. See <see cref="SpectrumAnalyzer.TakeBands"/>: for the one view that draws them.
+    /// </summary>
+    public float[] TakeSpectrumBands() => _analyzer.TakeBands();
 
-    public SpectrumAnalyzer Analyzer => _analyzer;
+    /// <summary>How many bands <see cref="TakeSpectrumBands"/> returns.</summary>
+    public int SpectrumBandCount => _analyzer.BandCount;
 
     /// <summary>Peak per channel since the previous call; see <see cref="LevelMeter.TakePeaks"/>.</summary>
     public float[] TakePeaks() => _meter.TakePeaks();
