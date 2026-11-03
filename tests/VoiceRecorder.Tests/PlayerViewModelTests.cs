@@ -187,6 +187,19 @@ public class PlayerViewModelTests : IDisposable
         });
     }
 
+    /// <summary>With no length to end at, the position bar still spans something, so its thumb starts at the left.</summary>
+    [Fact]
+    public void The_position_bar_has_an_end_before_anything_is_loaded()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            using var player = new PlayerViewModel(dispatcher, Opener(path => new FakePlayback(path)));
+            Assert.Equal(1, player.SliderMaximum);
+            await player.PlayAsync(_dir.File("a.wav"));
+            Assert.Equal(10, player.SliderMaximum);
+        });
+    }
+
     [Fact]
     public void Dragging_the_position_seeks_once_it_is_let_go()
     {

@@ -427,7 +427,7 @@
                             <TextBlock DockPanel.Dock="Right" Text="{Binding Player.DurationText}" Style="{StaticResource Note}"
                                        VerticalAlignment="Center" Margin="8,0,4,0" AutomationProperties.AutomationId="PlayerLength" />
                             <Slider DockPanel.Dock="Right" Width="320" VerticalAlignment="Center" IsMoveToPointEnabled="True"
-                                    Minimum="0" Maximum="{Binding Player.DurationSeconds}" Value="{Binding Player.PositionSeconds}"
+                                    Minimum="0" Maximum="{Binding Player.SliderMaximum}" Value="{Binding Player.PositionSeconds}"
                                     SmallChange="5" LargeChange="30" IsEnabled="{Binding Player.HasRecording}"
                                     Thumb.DragStarted="OnScrubStarted" Thumb.DragCompleted="OnScrubCompleted"
                                     AutomationProperties.Name="Playback position" />

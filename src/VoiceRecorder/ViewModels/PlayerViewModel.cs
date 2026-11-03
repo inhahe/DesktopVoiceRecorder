@@ -61,9 +61,16 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         get => _duration;
         private set
         {
-            if (Set(ref _duration, value)) Raise(nameof(DurationText));
+            if (Set(ref _duration, value)) Raise(nameof(DurationText), nameof(SliderMaximum));
         }
     }
+
+    /// <summary>
+    /// The position bar's end: the length, or, while it isn't known (nothing loaded, or a recording
+    /// that doesn't say), as far as it has played, and at least a second: a bar whose end is its
+    /// start draws its thumb at the end.
+    /// </summary>
+    public double SliderMaximum => _duration > 0 ? _duration : Math.Max(1, _position);
 
     /// <summary>Where playback is, in seconds; setting it (the position slider) seeks there.</summary>
     public double PositionSeconds
@@ -71,7 +78,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         get => _position;
         set
         {
-            if (Set(ref _position, Clamp(value))) Raise(nameof(PositionText));
+            if (Set(ref _position, Clamp(value))) Raise(nameof(PositionText), nameof(SliderMaximum));
             if (!_isScrubbing) _playback?.Seek(TimeSpan.FromSeconds(_position)); // even to where it is shown: Stop's rewind
         }
     }
@@ -286,7 +293,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     /// <summary>Shows a position without seeking to it.</summary>
     private void SetPosition(double seconds)
     {
-        if (Set(ref _position, Clamp(seconds), nameof(PositionSeconds))) Raise(nameof(PositionText));
+        if (Set(ref _position, Clamp(seconds), nameof(PositionSeconds))) Raise(nameof(PositionText), nameof(SliderMaximum));
     }
 
     /// <summary>Within the recording; a recording whose length isn't known (reported as 0) has no end to keep to.</summary>
