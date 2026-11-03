@@ -21,6 +21,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     private bool _isOpening;
     private bool _isPlaying;
     private bool _isScrubbing;
+    private bool _ended; // played to the end: Play starts again from the beginning
     private double _position;
     private double _duration;
     private string? _error;
@@ -69,9 +70,8 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         get => _position;
         set
         {
-            if (!Set(ref _position, Math.Clamp(value, 0, _duration))) return;
-            Raise(nameof(PositionText));
-            if (!_isScrubbing) _playback?.Seek(TimeSpan.FromSeconds(_position));
+            if (Set(ref _position, Clamp(value))) Raise(nameof(PositionText));
+            if (!_isScrubbing) _playback?.Seek(TimeSpan.FromSeconds(_position)); // even to where it is shown: Stop's rewind
         }
     }
 
@@ -116,6 +116,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         }
         var generation = Close();
         _path = path;
+        _ended = false;
         Error = null;
         IsOpening = true;
         DurationSeconds = 0;
@@ -161,7 +162,8 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     public void Play()
     {
         if (_playback is null || IsPlaying) return;
-        if (_position >= _duration - 0.05) PositionSeconds = 0;
+        if (_ended) PositionSeconds = 0;
+        _ended = false;
         _playback.Play();
         IsPlaying = true;
         _timer.Start();
@@ -250,8 +252,9 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         {
             // The end: ready to play again from the start.
             IsPlaying = false;
+            _ended = true;
             _timer.Stop();
-            SetPosition(_duration);
+            SetPosition(_duration > 0 ? _duration : _playback?.Position.TotalSeconds ?? 0);
             return;
         }
         AppLog.Error($"Playback of {_path} stopped", error);
@@ -271,8 +274,11 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     /// <summary>Shows a position without seeking to it.</summary>
     private void SetPosition(double seconds)
     {
-        if (Set(ref _position, Math.Clamp(seconds, 0, Math.Max(_duration, 0)), nameof(PositionSeconds))) Raise(nameof(PositionText));
+        if (Set(ref _position, Clamp(seconds), nameof(PositionSeconds))) Raise(nameof(PositionText));
     }
+
+    /// <summary>Within the recording; a recording whose length isn't known (reported as 0) has no end to keep to.</summary>
+    private double Clamp(double seconds) => Math.Clamp(seconds, 0, _duration > 0 ? _duration : double.MaxValue);
 
     private void Track(Task task)
     {

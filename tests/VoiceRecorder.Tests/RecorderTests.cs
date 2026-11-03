@@ -137,6 +137,15 @@ internal sealed class FakeEncoder(AudioFormatSpec spec, string path) : IPcmEncod
         File.WriteAllText(Path, $"{Frames}");
     }
 
+    /// <summary>Finished in a hurry (Windows ending the session), as FinishQuickly was asked.</summary>
+    public bool FinishedQuickly;
+
+    public void FinishQuickly()
+    {
+        FinishedQuickly = true;
+        Finish();
+    }
+
     public void Abort()
     {
         Aborted = true;
@@ -597,6 +606,27 @@ public class RecorderTests : IDisposable
         Assert.True(changes > 0);
         Assert.Equal(RecorderState.Idle, _recorder.State);
         Assert.False(_recorder.IsPaused);
+    }
+
+    /// <summary>
+    /// When Windows ends the session (or the app exits), the take is finished as soon as it is
+    /// whole: an M4A isn't rewritten then. A Stop the user asked for finishes it fully.
+    /// </summary>
+    [Fact]
+    public void A_take_stopped_in_a_hurry_is_finished_quickly()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(4800);
+        WaitForFrames(4800);
+        _recorder.StopNow();
+        Assert.True(_encoders[0].FinishedQuickly);
+
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(4800);
+        WaitForFrames(4800);
+        Stop();
+        Assert.True(_encoders[1].Finished);
+        Assert.False(_encoders[1].FinishedQuickly);
     }
 
     /// <summary>Exclusive that can't be had (the device in use, say) records shared, and says why.</summary>

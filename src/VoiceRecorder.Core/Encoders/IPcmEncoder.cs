@@ -23,6 +23,13 @@ public interface IPcmEncoder : IDisposable
     /// <summary>Flushes and finalises the file. A second call does nothing.</summary>
     void Finish();
 
+    /// <summary>
+    /// As <see cref="Finish"/>, leaving the file complete as soon as it can be: for when Windows or
+    /// the app is ending and waits for it. A format with work it can leave undone (an M4A's rewrite
+    /// as a plain MP4) skips it.
+    /// </summary>
+    void FinishQuickly() => Finish();
+
     /// <summary>Best-effort stop that deletes the output. Only for a take with nothing in it; see <see cref="Takes.End"/>.</summary>
     void Abort();
 }
@@ -43,12 +50,14 @@ public static class Takes
     /// failure to finalise. A failure to finalise never deletes the file: a part-written file can
     /// still be repaired, and a deleted one can't.
     /// </returns>
-    public static Exception? End(IPcmEncoder encoder, Exception? failure, long capturedFrames)
+    /// <param name="quickly">Finish with <see cref="IPcmEncoder.FinishQuickly"/>: something is waiting for it.</param>
+    public static Exception? End(IPcmEncoder encoder, Exception? failure, long capturedFrames, bool quickly = false)
     {
         try
         {
-            if (capturedFrames > 0) encoder.Finish();
-            else encoder.Abort();
+            if (capturedFrames == 0) encoder.Abort();
+            else if (quickly) encoder.FinishQuickly();
+            else encoder.Finish();
         }
         catch (Exception e)
         {

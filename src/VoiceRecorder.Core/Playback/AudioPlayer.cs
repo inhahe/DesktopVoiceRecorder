@@ -11,8 +11,6 @@ public interface IPlayback : IDisposable
     /// <summary>Where playback is: the last seek asked for until it is done, then what has been played.</summary>
     TimeSpan Position { get; }
 
-    bool IsPlaying { get; }
-
     void Play();
 
     void Pause();
@@ -75,8 +73,6 @@ public sealed class AudioPlayer : IPlayback
     public TimeSpan Duration => _stream.TotalTime;
 
     public TimeSpan Position => _feed.Position;
-
-    public bool IsPlaying => _output.PlaybackState == PlaybackState.Playing;
 
     public event Action<Exception?>? Stopped;
 

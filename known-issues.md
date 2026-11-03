@@ -8,8 +8,10 @@ can't be asked to flush them, so it loses the last two or three seconds, against
 WAV and Opus. Nor is it flushed to the disk itself, so a power cut can lose more than a crash.
 
 A take that did finish is rewritten as a plain MP4. Should that fail (not enough free space for the
-copy, a drive that stops taking writes, or Media Foundation not finishing within the time limit),
-the take stays fragmented. Media Foundation and ffmpeg-based players read that; a player that only
+copy, a drive that stops taking writes, a copy shorter than what was recorded, or Media Foundation
+not finishing within the time limit), the take stays fragmented. So does a take Windows ended by
+logging off or shutting down, or that was stopped by the app exiting: the rewrite is skipped when
+something waits on it. Media Foundation and ffmpeg-based players read that; a player that only
 reads plain MP4 wouldn't, and none such was at hand to try. The log names the file.
 
 A cut-off fragmented file shows its length in the list (read from its fragments); a cut-off WMA,

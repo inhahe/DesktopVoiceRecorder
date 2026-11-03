@@ -97,7 +97,12 @@ public sealed class MediaFoundationEncoder(AudioFormatSpec spec, string path) : 
         }
     }
 
-    public void Finish()
+    public void Finish() => Finish(rewrite: true);
+
+    /// <summary>Finalises without the rewrite as plain MP4: the fragmented file plays as it is.</summary>
+    public void FinishQuickly() => Finish(rewrite: false);
+
+    private void Finish(bool rewrite)
     {
         var writer = _writer;
         if (writer is null) return;
@@ -110,7 +115,9 @@ public sealed class MediaFoundationEncoder(AudioFormatSpec spec, string path) : 
         {
             MF.Release(writer);
         }
-        if (spec.Format == AudioFormat.M4a && Mp4Remux.ToPlain(Path) is { } problem)
+        if (!rewrite || spec.Format != AudioFormat.M4a) return;
+        var recorded = TimeSpan.FromSeconds((double)_frames / spec.SampleRate);
+        if (Mp4Remux.ToPlain(Path, recorded, spec.SampleRate) is { } problem)
             AppLog.Error($"Left {Path} as fragmented MP4, which plays in fewer players: {problem}");
     }
 

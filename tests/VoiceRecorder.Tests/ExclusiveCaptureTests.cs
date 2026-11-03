@@ -84,7 +84,7 @@ public class ExclusiveCaptureTests : IDisposable
         Assert.Null(InputDevices.RateAdviceFor(Mic, 16000, [16000, 48000], native: true));
     }
 
-    private SetupViewModel Panel(CaptureMode mode, int rate)
+    private SetupViewModel Panel(CaptureMode mode, int rate, Func<CaptureMode?>? takeMode = null)
     {
         var settings = new AppSettings
         {
@@ -94,7 +94,7 @@ public class ExclusiveCaptureTests : IDisposable
             Channels = 1,
             CaptureMode = mode,
         };
-        return new SetupViewModel(settings, Catalog, () => [Mic], () => InputSelection.Automatic);
+        return new SetupViewModel(settings, Catalog, () => [Mic], () => InputSelection.Automatic, takeMode: takeMode);
     }
 
     [Fact]
@@ -119,6 +119,19 @@ public class ExclusiveCaptureTests : IDisposable
         panel.Lock("Take.wav");
         Assert.Contains(nameof(SetupViewModel.RateNote), raised);
         Assert.DoesNotContain("will be shared", panel.RateNote ?? "");
+    }
+
+    /// <summary>During a take, the panel describes how it is really captured: Exclusive refused means shared.</summary>
+    [Fact]
+    public void During_a_take_the_panel_follows_how_it_is_really_captured()
+    {
+        CaptureMode? capturing = CaptureMode.Standard; // Exclusive was asked for and refused (in use)
+        var panel = Panel(CaptureMode.Exclusive, 32000, () => capturing);
+        panel.Lock("Take.wav");
+        Assert.Contains("resampled down", panel.RateNote);
+
+        capturing = CaptureMode.Exclusive;
+        Assert.Contains("straight from", panel.RateNote);
     }
 
     [Fact]

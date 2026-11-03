@@ -12,9 +12,6 @@ namespace VoiceRecorder.Encoders;
 /// </summary>
 internal static class Mp4Remux
 {
-    /// <summary>How far the copy's length may differ from the samples copied before it is rejected.</summary>
-    private static readonly TimeSpan LengthTolerance = TimeSpan.FromMilliseconds(50);
-
     /// <summary>Free space to leave on the drive beyond the copy itself.</summary>
     private const long SpareBytes = 64L << 20;
 
@@ -26,14 +23,17 @@ internal static class Mp4Remux
     /// Foundation can wait for ever when writing fails, and finishing a take mustn't. Waits on the
     /// drive: call it where the take is finished, not on the UI thread.
     /// </summary>
+    /// <param name="recorded">How long the take is (its frames over its rate): the copy must be as long.</param>
+    /// <param name="sampleRate">The take's rate, which sets the tolerance: AAC codes 1024 frames at a time.</param>
     /// <returns>Why it didn't, or null.</returns>
-    public static string? ToPlain(string path)
+    public static string? ToPlain(string path, TimeSpan recorded, int sampleRate)
     {
         var size = new FileInfo(path).Length;
         var free = StorageInfo.FreeBytes(Path.GetDirectoryName(path)!);
         if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
         // Copying runs at hundreds of MB/s; this allows for a slow share and a stalled moment.
-        return ToPlain(path, Copy, TimeSpan.FromSeconds(30 + size / (1 << 20)));
+        var tolerance = TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02); // a frame of priming, one of padding
+        return ToPlain(path, (p, abandoned) => Copy(p, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
     }
 
     /// <summary>
@@ -57,10 +57,15 @@ internal static class Mp4Remux
         return $"it didn't finish within {limit.TotalSeconds:F0} s";
     }
 
-    /// <summary>Writes the plain copy and puts it in place of <paramref name="path"/>, unless <paramref name="abandoned"/> by then.</summary>
-    private static string? Copy(string path, Func<bool> abandoned)
+    /// <summary>
+    /// Writes the plain copy and puts it in place of <paramref name="path"/>, unless it isn't as
+    /// long as <paramref name="recorded"/> (a read of the fragments that stopped short), or it was
+    /// <paramref name="abandoned"/> by then. Whatever goes wrong, the copy is removed.
+    /// </summary>
+    private static string? Copy(string path, TimeSpan recorded, TimeSpan tolerance, Func<bool> abandoned)
     {
         var temp = path + ".remux";
+        var replaced = false;
         IMFSourceReader? reader = null;
         IMFMediaType? type = null;
         IMFAttributes? attributes = null;
@@ -114,25 +119,20 @@ internal static class Mp4Remux
 
             using (var copy = new NAudio.Wave.MediaFoundationReader(temp))
             {
-                var expected = TimeSpan.FromTicks(end);
-                if ((copy.TotalTime - expected).Duration() > LengthTolerance)
-                    throw new InvalidDataException($"The copy is {copy.TotalTime.TotalSeconds:F3} s long, not {expected.TotalSeconds:F3} s.");
+                // As long as what was copied, and as what was recorded: a read of the fragments that
+                // ended early (one Media Foundation couldn't parse, say) mustn't cut the take short.
+                var copied = TimeSpan.FromTicks(end);
+                if ((copy.TotalTime - copied).Duration() > tolerance || (copy.TotalTime - recorded).Duration() > tolerance)
+                    throw new InvalidDataException(
+                        $"The copy is {copy.TotalTime.TotalSeconds:F3} s long; {copied.TotalSeconds:F3} s were copied of {recorded.TotalSeconds:F3} s recorded.");
             }
             if (abandoned()) throw new InvalidDataException("Given up on.");
             File.Move(temp, path, overwrite: true);
+            replaced = true;
             return null;
         }
         catch (Exception e) when (e is COMException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            Close(ref writer, ref output);
-            try
-            {
-                File.Delete(temp);
-            }
-            catch (Exception d) when (d is IOException or UnauthorizedAccessException)
-            {
-                // Left beside it; the list doesn't show it.
-            }
             return e.Message;
         }
         finally
@@ -141,6 +141,17 @@ internal static class Mp4Remux
             MF.Release(reader);
             MF.Release(type);
             MF.Release(attributes);
+            if (!replaced)
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (Exception d) when (d is IOException or UnauthorizedAccessException)
+                {
+                    // Left beside it; the list doesn't show it.
+                }
+            }
         }
     }
 

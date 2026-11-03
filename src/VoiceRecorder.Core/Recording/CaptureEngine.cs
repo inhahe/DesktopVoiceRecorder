@@ -44,6 +44,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     private Exception? _captureFailure;
     private Exception? _result;
     private volatile bool _discard;
+    private volatile bool _quickly; // Complete was asked to finish as soon as the file is whole
     private bool _completed;
     private bool _analyzerFailed; // the processing thread's own
     private volatile bool _ownsMeters; // handed the shared meters (ResetMeters): only then does it clear them at its end
@@ -181,7 +182,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         }
         else
         {
-            _result = Takes.End(_encoder, failure, Frames);
+            _result = Takes.End(_encoder, failure, Frames, _quickly);
         }
         try { _encoder.Dispose(); } catch (Exception) { }
     }
@@ -234,12 +235,14 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     /// the last capture stream has been disposed. Blocks for as long as finalising takes.
     /// </summary>
     /// <param name="captureFailure">Why capture ended, if it ended in an error.</param>
+    /// <param name="quickly">Something is waiting (Windows ending the session, the app exiting): see <see cref="IPcmEncoder.FinishQuickly"/>.</param>
     /// <returns>The error to report, or null for a clean finish.</returns>
-    public Exception? Complete(Exception? captureFailure)
+    public Exception? Complete(Exception? captureFailure, bool quickly = false)
     {
         if (_completed) throw new InvalidOperationException("Already completed.");
         _completed = true;
         _captureFailure = captureFailure;
+        _quickly = quickly;
         _queue.CompleteAdding();
         _thread.Join();
         if (_ownsMeters) ClearMeters();

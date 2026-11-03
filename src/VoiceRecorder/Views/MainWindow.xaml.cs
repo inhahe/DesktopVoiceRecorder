@@ -106,7 +106,8 @@ public partial class MainWindow : Window, IMainView
             _ => null,
         };
         if (folder is not null && await _vm.SetFolderAsync(folder)) return;
-        if (firstRun && await _vm.SetFolderAsync(AppSettings.DefaultSaveDirectory))
+        // Not when a folder was chosen meanwhile (in Settings, while this one was being checked).
+        if (firstRun && !_vm.Settings.FirstRunComplete && await _vm.SetFolderAsync(AppSettings.DefaultSaveDirectory))
             _vm.SetStatus($"Recordings will be saved in {AppSettings.DefaultSaveDirectory}. Change it under Next recording › Change….");
     }
 
@@ -187,7 +188,16 @@ public partial class MainWindow : Window, IMainView
         {
             _askingToClose = false;
         }
-        if (answer == MessageBoxResult.OK && _vm.IsRecording) _ = StopThenClose();
+        if (answer != MessageBoxResult.OK) return;
+        // The take may have ended while the question was up (a shortcut, an error): quitting was
+        // still the answer.
+        if (_vm.IsRecording) _ = StopThenClose();
+        else if (_vm.Recorder.State == Recording.RecorderState.Saving) _closeWhenSaved = true;
+        else
+        {
+            _closingAfterStop = true;
+            Close();
+        }
     }
 
     private async Task CloseWhenStartSettled()

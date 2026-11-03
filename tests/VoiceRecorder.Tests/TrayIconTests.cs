@@ -22,17 +22,17 @@ public class TrayIconTests
     }
 
     [Fact]
-    public void The_icon_carries_the_recording_badge_in_its_corner()
+    public async Task The_icon_carries_the_recording_badge_in_its_corner()
     {
         const int size = 32;
         byte[]? idle = null, recording = null, paused = null;
-        StaThread.Run(() =>
+        await StaThread.Run(() =>
         {
             idle = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Idle), size);
             recording = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Recording), size);
             paused = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Paused), size);
             return 0;
-        }).GetAwaiter().GetResult();
+        });
 
         // The app's icon: transparent outside its rounded corner, opaque in the middle.
         Assert.Equal(0, Pixel(idle!, size, 0, 0).A);

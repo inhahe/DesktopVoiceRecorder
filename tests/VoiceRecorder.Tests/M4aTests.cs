@@ -177,6 +177,45 @@ public class M4aTests
         Assert.True(toldAbandoned);
     }
 
+    /// <summary>Finished in a hurry (Windows ending the session), a take is left fragmented, which plays.</summary>
+    [Fact]
+    public void A_take_finished_quickly_is_left_fragmented_and_plays()
+    {
+        using var dir = new TestAudio.TempDir();
+        var path = dir.File("t.m4a");
+        var enc = Takes.Create(Spec, path);
+        enc.Start();
+        enc.Encode(TestAudio.Sine(Rate * 3, 1, Rate, 440));
+        enc.FinishQuickly();
+        Assert.Contains("moof", TopLevelBoxes(path));
+        using var reader = new MediaFoundationReader(path);
+        Assert.InRange(reader.TotalTime.TotalSeconds, 2.99, 3.03);
+    }
+
+    /// <summary>
+    /// The copy has to be as long as what was recorded, not merely as what could be read: a read of
+    /// the fragments that stopped short mustn't replace the take with a shorter one.
+    /// </summary>
+    [Fact]
+    public void A_copy_shorter_than_the_recording_does_not_replace_it()
+    {
+        using var dir = new TestAudio.TempDir();
+        var path = dir.File("t.m4a");
+        var enc = Takes.Create(Spec, path);
+        enc.Start();
+        enc.Encode(TestAudio.Sine(Rate * 3, 1, Rate, 440));
+        enc.FinishQuickly(); // fragmented, as recorded
+        var before = File.ReadAllBytes(path);
+
+        var problem = Mp4Remux.ToPlain(path, TimeSpan.FromSeconds(4), Rate); // claims a second more was recorded
+        Assert.Contains("recorded", problem);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + ".remux"));
+
+        Assert.Null(Mp4Remux.ToPlain(path, TimeSpan.FromSeconds(3), Rate));
+        Assert.DoesNotContain("moof", TopLevelBoxes(path));
+    }
+
     /// <summary>If the plain copy can't be made, the fragmented file stays, which plays as well.</summary>
     [Fact]
     public void A_take_that_cant_be_rewritten_stays_fragmented_and_plays()

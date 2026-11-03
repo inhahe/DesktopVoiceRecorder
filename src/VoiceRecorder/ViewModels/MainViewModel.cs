@@ -108,7 +108,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         recorder.Stopped += OnStopped;
         recorder.MonitoringFailed += message => _view?.ShowError("Monitoring stopped", message);
 
-        Setup = new SetupViewModel(settings, catalog, () => recorder.Inputs, () => recorder.Input);
+        Setup = new SetupViewModel(settings, catalog, () => recorder.Inputs, () => recorder.Input,
+            takeMode: () => recorder.State == RecorderState.Recording ? recorder.EffectiveMode : null);
         Setup.DefaultsChanged += () =>
         {
             Save();
@@ -503,7 +504,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (!started) Setup.Thaw();
+            // An earlier start that failed ends while a later one may be starting: only the current
+            // one's end gives the panel back.
+            if (!started && attempt == _startAttempt) Setup.Thaw();
             if (attempt == _startAttempt) IsStarting = false;
             settled.TrySetResult();
         }
@@ -946,6 +949,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Raise(nameof(IsRecording), nameof(IsIdle), nameof(IsPaused), nameof(IsCapturing), nameof(PauseText), nameof(StateText), nameof(TaskbarState),
             nameof(WindowTitle), nameof(IsMonitoring), nameof(MetersActive), nameof(MeterSampleRate), nameof(MeterChannels),
             nameof(CapturingFromText), nameof(ProcessingNote));
+        Setup.OnInputsChanged(); // its rate notes follow how the take is captured (a reopen may change it)
         SyncPrompt();
         Tick();
         RelayCommand.Refresh();

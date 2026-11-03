@@ -56,6 +56,8 @@ public sealed class OggOpusReader : WaveStream
         _preSkip = preSkip;
         _pages = pages;
         _frames = Math.Max(0, endGranule - preSkip);
+        // Managed code only, as the encoder: a native opus.dll found on PATH could be any version, built any way.
+        OpusCodecFactory.AttemptToUseNativeLibrary = false;
         _decoder = OpusCodecFactory.CreateDecoder(Rate, channels);
         _format = WaveFormat.CreateIeeeFloatWaveFormat(Rate, channels);
         _pcm = new float[MaxPacketFrames * channels];
@@ -95,17 +97,35 @@ public sealed class OggOpusReader : WaveStream
         long endGranule = 0;
         long offset = 0;
         var first = true;
+        var resynced = false; // the page at offset was found by searching, not by following the last
         while (offset + 27 <= file.Length)
         {
             file.Position = offset;
             if (file.ReadAtLeast(header.AsSpan(0, 27), 27, throwOnEndOfStream: false) < 27) break;
-            if (header[0] != 'O' || header[1] != 'g' || header[2] != 'g' || header[3] != 'S' || header[4] != 0) break;
+            if (!header.AsSpan(0, 4).SequenceEqual("OggS"u8) || header[4] != 0)
+            {
+                // A damaged page header: the pages after it are found again rather than lost.
+                if (first || NextCapture(file, offset + 1) is not (>= 0 and var next)) break;
+                (offset, resynced) = (next, true);
+                continue;
+            }
             int segments = header[26];
             if (file.ReadAtLeast(header.AsSpan(27, segments), segments, throwOnEndOfStream: false) < segments) break;
             var body = 0;
             foreach (var lace in header.AsSpan(27, segments)) body += lace;
             var length = 27 + segments + body;
-            if (offset + length > file.Length) break; // cut off mid-page: what came before still plays
+            if (offset + length > file.Length && !resynced) break; // cut off mid-page: what came before still plays
+            if (resynced)
+            {
+                // "OggS" can also turn up inside compressed audio: only a whole page with a good CRC counts.
+                if (offset + length > file.Length || !IsWholePage(file, offset, length))
+                {
+                    if (NextCapture(file, offset + 1) is not (>= 0 and var further)) break;
+                    offset = further;
+                    continue;
+                }
+                resynced = false;
+            }
 
             var pageSerial = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(14));
             var granule = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(6));
@@ -141,6 +161,32 @@ public sealed class OggOpusReader : WaveStream
         }
         if (channels is null) return null;
         return new OggOpusReader(file, channels.Value, preSkip, endGranule, pages);
+    }
+
+    /// <summary>Where the next "OggS" at or after <paramref name="from"/> starts, or -1.</summary>
+    private static long NextCapture(Stream file, long from)
+    {
+        var buffer = new byte[1 << 16];
+        for (var at = from; at < file.Length; at += buffer.Length - 3)
+        {
+            file.Position = at;
+            var n = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            var i = buffer.AsSpan(0, n).IndexOf("OggS"u8);
+            if (i >= 0) return at + i;
+            if (n < buffer.Length) break;
+        }
+        return -1;
+    }
+
+    /// <summary>Whether the <paramref name="length"/> bytes at <paramref name="offset"/> are a page whose CRC matches.</summary>
+    private static bool IsWholePage(Stream file, long offset, int length)
+    {
+        var page = new byte[length];
+        file.Position = offset;
+        if (file.ReadAtLeast(page, length, throwOnEndOfStream: false) < length) return false;
+        var crc = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(22));
+        page.AsSpan(22, 4).Clear();
+        return OggPageWriter.Crc(page) == crc;
     }
 
     public override WaveFormat WaveFormat => _format;
@@ -274,7 +320,11 @@ public sealed class OggOpusReader : WaveStream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _file.Dispose();
+        if (disposing)
+        {
+            _file.Dispose();
+            _decoder.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

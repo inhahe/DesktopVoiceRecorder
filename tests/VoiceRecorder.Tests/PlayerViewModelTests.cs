@@ -154,6 +154,36 @@ public class PlayerViewModelTests : IDisposable
         });
     }
 
+    /// <summary>
+    /// A recording Media Foundation reports as 0 long (a cut-off WMA) still rewinds: Stop goes back
+    /// to the start, Play after its end starts again, and a pause resumes where it was.
+    /// </summary>
+    [Fact]
+    public void A_recording_of_unknown_length_still_rewinds()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            FakePlayback? fake = null;
+            using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path) { Duration = TimeSpan.Zero }));
+            await player.PlayAsync(_dir.File("cut.wma"));
+
+            fake!.Seek(TimeSpan.FromSeconds(5)); // played on a while
+            await TestUi.Until(() => player.PositionSeconds > 4.9); // shown, with no length to keep it under
+            player.Pause();
+            player.Play();
+            Assert.Equal(TimeSpan.FromSeconds(5), fake.Position); // resumed, not restarted
+
+            player.Stop();
+            Assert.Equal(TimeSpan.Zero, fake.Position);
+
+            fake.Seek(TimeSpan.FromSeconds(7));
+            await Task.Run(() => fake.Stop(null)); // the end
+            await TestUi.Until(() => !player.IsPlaying);
+            player.Play();
+            Assert.Equal(TimeSpan.Zero, fake.Position);
+        });
+    }
+
     [Fact]
     public void Dragging_the_position_seeks_once_it_is_let_go()
     {

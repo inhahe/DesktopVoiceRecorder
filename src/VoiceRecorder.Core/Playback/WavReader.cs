@@ -32,7 +32,9 @@ public sealed class WavReader : WaveStream
             {
                 using var chunk = new BinaryReader(new MemoryStream(layout.FormatChunk));
                 var format = WaveFormat.FromFormatChunk(chunk, layout.FormatChunk.Length);
-                if (format.BlockAlign > 0) return new WavReader(file, layout, format);
+                // PCM and float only, which the player reads as they are; a compressed WAV (ADPCM,
+                // µ-law, MP3 inside) is left to Media Foundation, which decodes them.
+                if (format.BlockAlign > 0 && IsPlain(layout.FormatChunk)) return new WavReader(file, layout, format);
             }
             file.Dispose();
             return null;
@@ -45,6 +47,17 @@ public sealed class WavReader : WaveStream
     }
 
     public override WaveFormat WaveFormat { get; }
+
+    /// <summary>
+    /// Whether the fmt chunk says integer PCM (1) or float (3). An extensible chunk (0xFFFE) holds
+    /// the real tag as the first field of its subformat GUID, at byte 24.
+    /// </summary>
+    private static bool IsPlain(byte[] fmt)
+    {
+        var tag = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(fmt);
+        if (tag == 0xFFFE && fmt.Length >= 40) tag = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(fmt.AsSpan(24));
+        return tag is 1 or 3;
+    }
 
     public override long Length => _length;
 

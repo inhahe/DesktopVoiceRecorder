@@ -466,7 +466,9 @@ public sealed class Recorder : IDisposable
         if (State != RecorderState.Recording || _engine is null) return null;
         _diskTimer.Change(Timeout.Infinite, Timeout.Infinite);
         CloseStream();
-        var report = FinishTake(_engine, null, CurrentFile!, CurrentSpec!.SampleRate);
+        // Windows ending the session, or the app exiting, is waiting: the file is finished as soon as
+        // it is whole (an M4A isn't rewritten as plain MP4; its fragmented form plays).
+        var report = FinishTake(_engine, null, CurrentFile!, CurrentSpec!.SampleRate, quickly: true);
         ClearTake();
         if (notify) StateChanged?.Invoke();
         return report;
@@ -484,12 +486,13 @@ public sealed class Recorder : IDisposable
     /// and one that failed before writing anything leaves an empty file, which is removed), its size
     /// when it could be read, and the error, if any.
     /// </returns>
-    private static StopReport FinishTake(CaptureEngine engine, Exception? failure, string path, int rate)
+    /// <param name="quickly">Finish as soon as the file is whole (<see cref="IPcmEncoder.FinishQuickly"/>).</param>
+    private static StopReport FinishTake(CaptureEngine engine, Exception? failure, string path, int rate, bool quickly = false)
     {
         Exception? error;
         try
         {
-            error = engine.Complete(failure);
+            error = engine.Complete(failure, quickly);
         }
         catch (Exception e)
         {

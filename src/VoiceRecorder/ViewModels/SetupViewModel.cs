@@ -46,9 +46,12 @@ public sealed class SetupViewModel : ViewModelBase
     /// <param name="selection">The chosen input.</param>
     /// <param name="now">The clock timestamp names are made from.</param>
     /// <param name="fileExists">Whether a file is at a path, for the name preview's suffix.</param>
+    /// <param name="takeMode">How the take being recorded is really captured (null when none is): during a take, the panel describes that, not what the settings would ask for.</param>
     public SetupViewModel(AppSettings settings, EncoderCatalog catalog, Func<IReadOnlyList<InputOption>> inputs,
-        Func<InputSelection> selection, Func<DateTime>? now = null, Func<string, bool>? fileExists = null)
+        Func<InputSelection> selection, Func<DateTime>? now = null, Func<string, bool>? fileExists = null,
+        Func<CaptureMode?>? takeMode = null)
     {
+        _takeMode = takeMode ?? (() => null);
         _settings = settings;
         _catalog = catalog;
         _inputs = inputs;
@@ -279,8 +282,13 @@ public sealed class SetupViewModel : ViewModelBase
     /// <summary>The device a take started now would capture from.</summary>
     private InputOption? EffectiveInput => InputDevices.Effective(_inputs(), _selection());
 
-    /// <summary>Exclusive capture straight from the hardware at the recording's rate: nothing to warn about.</summary>
-    private bool Native => InputDevices.CapturedNatively(EffectiveInput, Spec.SampleRate, _settings.CaptureMode);
+    private readonly Func<CaptureMode?> _takeMode;
+
+    /// <summary>
+    /// Exclusive capture straight from the hardware at the recording's rate: nothing to warn about.
+    /// During a take, as it is really captured (Exclusive may have been refused), not as the settings ask.
+    /// </summary>
+    private bool Native => InputDevices.CapturedNatively(EffectiveInput, Spec.SampleRate, _takeMode() ?? _settings.CaptureMode);
 
     private InputDevices.RateAdvice? Advice => InputDevices.RateAdviceFor(EffectiveInput, Spec.SampleRate, Picker.AcceptedRates, Native);
 

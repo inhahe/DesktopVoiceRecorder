@@ -35,9 +35,34 @@ internal static partial class KeyboardLayouts
         return text.All(char.IsControl) ? null : text;
     }
 
-    /// <summary>Why <paramref name="hotkey"/> can't be a shortcut on the keyboard in use, or null.</summary>
-    public static string? Problem(Hotkey hotkey) =>
-        Typed(hotkey) is { } typed ? $"On this keyboard {hotkey} types {typed}, so it would take that character from every app." : null;
+    /// <summary>
+    /// Why <paramref name="hotkey"/> can't be a shortcut, or null: it types a character on one of
+    /// the keyboard layouts installed, and a system-wide shortcut takes the key whichever layout the
+    /// app in front is using.
+    /// </summary>
+    public static string? Problem(Hotkey hotkey)
+    {
+        foreach (var layout in Loaded().Prepend(IntPtr.Zero))
+        {
+            if (Typed(hotkey, layout) is not { } typed) continue;
+            var name = layout == IntPtr.Zero ? "this keyboard" : $"the {LayoutName(layout)} keyboard";
+            return $"On {name}, {hotkey} types {typed}, so it would take that character from every app.";
+        }
+        return null;
+    }
+
+    /// <summary>The language a layout is for, as Windows names it ("German (Germany)").</summary>
+    private static string LayoutName(IntPtr layout)
+    {
+        try
+        {
+            return System.Globalization.CultureInfo.GetCultureInfo((int)(layout.ToInt64() & 0xFFFF)).DisplayName;
+        }
+        catch (System.Globalization.CultureNotFoundException)
+        {
+            return "installed";
+        }
+    }
 
     /// <summary>The keyboard layouts loaded for this desktop session.</summary>
     public static IReadOnlyList<IntPtr> Loaded()

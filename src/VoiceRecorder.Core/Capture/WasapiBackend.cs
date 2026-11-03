@@ -166,8 +166,7 @@ public sealed class WasapiBackend : IAudioBackend
                 foreach (var ch in new[] { 1, 2 })
                     foreach (var bits in new[] { 16, 24 })
                     {
-                        if (!Supports(client, new WaveFormat(rate, bits, ch)) && !Supports(client, new WaveFormatExtensible(rate, bits, ch)))
-                            continue;
+                        if (!Formats(rate, new PcmLayout(ch, bits, false)).Any(f => SupportsExclusively(client, f))) continue;
                         rates.Add(rate);
                         channels = Math.Max(channels, ch);
                         break;
@@ -180,7 +179,21 @@ public sealed class WasapiBackend : IAudioBackend
         return (rates.ToList(), channels);
     }
 
-    private static bool Supports(AudioClient client, WaveFormat format)
+    /// <summary>The ways of writing <paramref name="layout"/> a driver may recognise: the plain format, then the extensible one.</summary>
+    internal static IEnumerable<WaveFormat> Formats(int sampleRate, PcmLayout layout)
+    {
+        if (layout.IsFloat)
+        {
+            yield return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, layout.Channels);
+            yield return new WaveFormatExtensible(sampleRate, 32, layout.Channels); // NAudio's 32-bit extensible is float
+            yield break;
+        }
+        yield return new WaveFormat(sampleRate, layout.ContainerBits, layout.Channels);
+        yield return new WaveFormatExtensible(sampleRate, layout.ContainerBits, layout.Channels);
+    }
+
+    /// <summary>Whether the driver takes <paramref name="format"/> in exclusive mode; it is only asked, nothing is opened.</summary>
+    internal static bool SupportsExclusively(AudioClient client, WaveFormat format)
     {
         try
         {
@@ -333,7 +346,9 @@ internal sealed class WasapiCaptureStream : ICaptureStream
                 _ready.WaitOne(native is null ? 500 : 10);
                 if (_stopping) break;
                 var gotData = false;
-                for (var packet = capture.GetNextPacketSize(); packet > 0 && !_stopping; packet = capture.GetNextPacketSize())
+                // GetNextPacketSize works for shared streams only; an exclusive one says what is waiting
+                // through the client's padding.
+                while (!_stopping && (native is null ? capture.GetNextPacketSize() : client.CurrentPadding) > 0)
                 {
                     using var lease = capture.GetBufferLease(blockAlign);
                     var samples = lease.FrameCount * channels;
@@ -376,10 +391,6 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         }
     }
 
-    private const int AudclntEDeviceInUse = unchecked((int)0x8889000A);
-    private const int AudclntEExclusiveModeNotAllowed = unchecked((int)0x8889000E);
-    private const int AudclntEBufferSizeNotAligned = unchecked((int)0x88890019);
-
     /// <summary>
     /// Opens <paramref name="device"/> for this app alone at <paramref name="sampleRate"/>, in the
     /// first layout its hardware takes: the recording's channel count first, then the other; 24-bit,
@@ -396,21 +407,32 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         var layouts = (channels == 1 ? [1, 2] : new[] { 2, 1 })
             .SelectMany(ch => new[] { new PcmLayout(ch, 24, false), new PcmLayout(ch, 16, false), new PcmLayout(ch, 32, true) });
         var client = device.CreateAudioClient();
+        int? refused = null; // what Initialize said of a layout IsFormatSupported had accepted
         try
         {
             foreach (var layout in layouts)
             {
-                foreach (var format in Formats(sampleRate, layout))
+                foreach (var format in WasapiBackend.Formats(sampleRate, layout))
                 {
-                    if (!SupportsExclusively(client, format)) continue;
+                    if (!WasapiBackend.SupportsExclusively(client, format)) continue;
                     try
                     {
                         InitializeExclusive(ref client, device, format, sampleRate, BufferHns);
                     }
-                    catch (COMException e) when (e.HResult == AudclntEDeviceInUse)
+                    catch (COMException e) when (e.HResult == AudioClientErrors.DeviceInUse)
                     {
                         client.Dispose();
                         return (null, null, $"{DeviceName} is in use by another app");
+                    }
+                    catch (COMException e) when (e.HResult != AudioClientErrors.ExclusiveModeNotAllowed)
+                    {
+                        // Some drivers accept a format when asked and refuse it when opened: try the
+                        // next, on a new client (one can't be initialised twice). A device that has
+                        // gone fails the shared open after this too, and is reported as lost there.
+                        refused = e.HResult;
+                        client.Dispose();
+                        client = device.CreateAudioClient();
+                        continue;
                     }
                     var ready = client;
                     client = null!;
@@ -418,9 +440,11 @@ internal sealed class WasapiCaptureStream : ICaptureStream
                 }
             }
             client.Dispose();
-            return (null, null, $"{DeviceName}'s hardware doesn't run at {AudioFormatSpec.HzLabel(sampleRate)}");
+            return (null, null, refused is { } hr
+                ? $"{DeviceName} wouldn't open for this app alone at {AudioFormatSpec.HzLabel(sampleRate)} (error 0x{hr:X8})"
+                : $"{DeviceName}'s hardware doesn't run at {AudioFormatSpec.HzLabel(sampleRate)}");
         }
-        catch (COMException e) when (e.HResult == AudclntEExclusiveModeNotAllowed)
+        catch (COMException e) when (e.HResult == AudioClientErrors.ExclusiveModeNotAllowed)
         {
             client?.Dispose();
             return (null, null, $"Windows doesn't allow apps exclusive use of {DeviceName} (Sound settings › the microphone's properties › Advanced)");
@@ -456,31 +480,6 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         }
     }
 
-    /// <summary>The ways of writing <paramref name="layout"/> a driver may recognise: the plain format, then the extensible one.</summary>
-    private static IEnumerable<WaveFormat> Formats(int sampleRate, PcmLayout layout)
-    {
-        if (layout.IsFloat)
-        {
-            yield return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, layout.Channels);
-            yield return new WaveFormatExtensible(sampleRate, 32, layout.Channels); // NAudio's 32-bit extensible is float
-            yield break;
-        }
-        yield return new WaveFormat(sampleRate, layout.ContainerBits, layout.Channels);
-        yield return new WaveFormatExtensible(sampleRate, layout.ContainerBits, layout.Channels);
-    }
-
-    private static bool SupportsExclusively(AudioClient client, WaveFormat format)
-    {
-        try
-        {
-            return client.IsFormatSupported(AudioClientShareMode.Exclusive, format);
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>
     /// Initialises <paramref name="client"/> exclusively. A driver that wants the buffer a whole number
     /// of its periods says so with AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED and the size it would take; the
@@ -492,7 +491,7 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         {
             client.Initialize(AudioClientShareMode.Exclusive, AudioClientStreamFlags.NoPersist, bufferHns, 0, format, Guid.Empty);
         }
-        catch (COMException e) when (e.HResult == AudclntEBufferSizeNotAligned)
+        catch (COMException e) when (e.HResult == AudioClientErrors.BufferSizeNotAligned)
         {
             var frames = client.BufferSize;
             client.Dispose();
@@ -510,7 +509,6 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         const int E_NOTFOUND = unchecked((int)0x80070490);
         const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
         const int AUDCLNT_E_ENDPOINT_CREATE_FAILED = unchecked((int)0x8889000F); // Initialize on a device unplugged or reconfigured meanwhile
-        const int AUDCLNT_E_DEVICE_IN_USE = unchecked((int)0x8889000A);
         const int AUDCLNT_E_SERVICE_NOT_RUNNING = unchecked((int)0x88890010);
         const int AUDCLNT_E_RESOURCES_INVALIDATED = unchecked((int)0x88890026);
         if (e is AudioDeviceDisconnectedException) return new CaptureDeviceLostException($"{deviceName} was disconnected.", e);
@@ -520,7 +518,7 @@ internal sealed class WasapiCaptureStream : ICaptureStream
             E_NOTFOUND or AUDCLNT_E_DEVICE_INVALIDATED or AUDCLNT_E_ENDPOINT_CREATE_FAILED
                 or AUDCLNT_E_RESOURCES_INVALIDATED or AUDCLNT_E_SERVICE_NOT_RUNNING =>
                 new CaptureDeviceLostException($"{deviceName} was disconnected or reconfigured.", e),
-            AUDCLNT_E_DEVICE_IN_USE => new IOException($"{deviceName} is being used exclusively by another app.", e),
+            AudioClientErrors.DeviceInUse => new IOException($"{deviceName} is being used exclusively by another app.", e),
             _ when e is UnauthorizedAccessException => new MicrophoneAccessDeniedException(),
             _ => e,
         };
@@ -539,4 +537,12 @@ internal sealed class WasapiCaptureStream : ICaptureStream
             _opened.Dispose();
         }
     }
+}
+
+/// <summary>The AUDCLNT_E_ errors the capture code tells apart.</summary>
+internal static class AudioClientErrors
+{
+    public const int DeviceInUse = unchecked((int)0x8889000A);
+    public const int ExclusiveModeNotAllowed = unchecked((int)0x8889000E);
+    public const int BufferSizeNotAligned = unchecked((int)0x88890019);
 }

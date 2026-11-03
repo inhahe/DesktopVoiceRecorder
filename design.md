@@ -225,7 +225,9 @@ noticing.
   16-bit and 32-bit float layouts (plain and extensible formats both, since drivers recognise one
   or the other). It is polled every 10 ms rather than event driven: an event-driven exclusive
   buffer is a single device period (about 10 ms), which a busy moment overruns, while a polled one
-  holds 200 ms like the shared stream's. A buffer the driver wants aligned to its period is sized
+  holds 200 ms like the shared stream's. What is waiting is read from the client's padding:
+  `GetNextPacketSize` works for shared streams only. A layout the driver accepts when asked and
+  refuses when opened is passed over for the next, on a new client. A buffer the driver wants aligned to its period is sized
   again from what it reports, on a new client. The device's integer samples are converted, and its
   channels mapped to the recording's, on the capture thread (`SampleConvert.FromPcm`), so the
   engine gets the same float stream as from shared mode. It isn't taken when another process has
@@ -440,7 +442,12 @@ it runs at, so here it is read, not guessed.
   fragments' sample durations (the list's length, and the player's via `PlaybackSource`).
 - **A finished M4A is made plain again** (`Mp4Remux`, from `Finish`): a source reader hands the
   encoded samples, undecoded, to a second sink writer making a plain MP4 beside it (`.m4a.remux`),
-  which replaces the take only once it is finished and as long as the samples copied. It needs the
+  which replaces the take only once it is finished and as long both as the samples copied and as
+  what was recorded (frames over rate, within two AAC frames), so a read of the fragments that
+  stopped short can't cut the take; the copy is deleted whatever goes wrong. When something waits
+  on the finish (Windows ending the session, the app exiting: `StopNow`), the take is finished
+  with `FinishQuickly` instead, which leaves it fragmented: it plays, and the rewrite would hold
+  up the session's end. It needs the
   file's size again in free space, so it is skipped when there isn't that (plus 64 MB) on the drive.
   Media Foundation accepts an output it can't create without a word and then waits for ever (in
   `WriteSample`'s throttling or in `Finalize`), so the copy's file is created by .NET first, which
@@ -478,8 +485,11 @@ default device when it changes (which is why the output is activated asynchronou
   the moment it was recorded. Opening indexes the page headers (bodies skipped); a seek starts from
   the latest page that begins a fresh packet 80 ms or more before the target (RFC 7845's pre-roll)
   and discards up to it, so seeks are sample-accurate. Packets split across pages (other writers
-  do it; this app's never does) are joined, a page failing its CRC is skipped, and a file cut off
-  mid-page ends at its last whole page. Anything else goes to Media Foundation.
+  do it; this app's never does) are joined, a page failing its CRC is skipped, a damaged page header
+  is searched past for the next page (accepted only as a whole page with a good CRC, since "OggS"
+  can occur in the audio), and a file cut off mid-page ends at its last whole page. The decoder is
+  Concentus's managed one, as the encoder's. A WAV of anything but integer PCM or float (µ-law,
+  ADPCM) goes to Media Foundation, as does anything else.
 - **No waiting on the UI thread.** Opening reads the file (index included), so it runs on the pool;
   closing waits for the output thread, which may be stuck on a dropped share, so it runs there too.
   A seek isn't done in place: `PlaybackFeed` hands it to the output thread's next read, so the
@@ -509,7 +519,8 @@ once the window has a handle and again after Settings.
   is updated alone.
 - **Shown, or not.** The shell refuses the icon before the taskbar exists (an app started with
   Windows) or while Explorer restarts; the icon is added again whenever `TaskbarCreated` arrives,
-  whether or not it was shown before. Hiding to the notification area, and notifications in place
+  whether or not it was shown before (an add that fails because the icon is already there is
+  recognised by a modify that succeeds). Hiding to the notification area, and notifications in place
   of dialogs while hidden, only happen while the shell has the icon (`IsShown`); otherwise the
   window stays (or comes back) and the dialog is shown.
 - **While a dialog has the window** (Settings, a question), the icon's menu offers only "Show":
@@ -534,8 +545,9 @@ once the window has a handle and again after Settings.
   of Ctrl, Alt and Shift (one being Ctrl or Alt), so neither Ctrl+C nor Alt+F4 can be captured by
   a slip in the shortcut box. F13 to F24 are allowed alone: no ordinary keyboard has them, and foot
   pedals and macro pads send them. On a layout with AltGr, Windows takes Ctrl+Alt for AltGr, so
-  Ctrl+Alt+Q types @ on a German keyboard: `KeyboardLayouts.Typed` asks the layout in use
-  (`ToUnicodeEx`), and a combination that types a character is refused in the shortcut box and not
+  Ctrl+Alt+Q types @ on a German keyboard: `KeyboardLayouts.Typed` asks each installed layout
+  (`ToUnicodeEx`; a shortcut takes the key whichever layout the app in front uses), and a
+  combination that types a character on any of them is refused in the shortcut box and not
   registered (and said) when the shortcuts are applied. Setting them up can't stop the app
   starting: a failure is logged and said in the status line.
 

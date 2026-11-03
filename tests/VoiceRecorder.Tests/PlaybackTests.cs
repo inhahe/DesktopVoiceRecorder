@@ -157,6 +157,36 @@ public class PlaybackTests
         Assert.InRange(pcm.Length, Rate, Rate * 3 - Rate / 2); // about a second short, and no exception
     }
 
+    /// <summary>A damaged page header doesn't end the recording there: the pages after it are found again.</summary>
+    [Fact]
+    public void Opus_plays_on_past_a_damaged_page_header()
+    {
+        using var dir = new TestAudio.TempDir();
+        var bytes = File.ReadAllBytes(EncodeOpus(dir, TestAudio.Sine(Rate * 4, 1, Rate, 440)));
+        var page = OggReader.ReadRawPages(bytes)[3]; // the second second's page
+        bytes[page.Offset] = (byte)'X'; // its capture pattern gone
+        var damaged = dir.File("header.opus");
+        File.WriteAllBytes(damaged, bytes);
+
+        using var reader = OggOpusReader.TryOpen(damaged)!;
+        Assert.InRange(ReadAll(reader).Length, Rate * 5 / 2, Rate * 4); // all but about that one page
+    }
+
+    /// <summary>A WAV holding compressed audio (mu-law, ADPCM) goes to Media Foundation, which decodes it.</summary>
+    [Fact]
+    public void Wav_with_compressed_audio_is_left_to_media_foundation()
+    {
+        using var dir = new TestAudio.TempDir();
+        var path = dir.File("mulaw.wav");
+        using (var f = new BinaryWriter(File.Create(path)))
+        {
+            f.Write("RIFF"u8); f.Write(36 + 8000); f.Write("WAVE"u8);
+            f.Write("fmt "u8); f.Write(16); f.Write((short)7); f.Write((short)1); f.Write(8000); f.Write(8000); f.Write((short)1); f.Write((short)8);
+            f.Write("data"u8); f.Write(8000); f.Write(new byte[8000]);
+        }
+        Assert.Null(WavReader.TryOpen(path));
+    }
+
     [Fact]
     public void Ogg_vorbis_is_not_taken_for_opus()
     {

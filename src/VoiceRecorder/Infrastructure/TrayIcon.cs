@@ -83,7 +83,10 @@ public sealed partial class TrayIcon : IDisposable
         _added = Shell_NotifyIcon(NimAdd, ref data);
         if (!_added)
         {
-            AppLog.Error("The notification area refused the icon");
+            // Already there (added again on a TaskbarCreated queued behind the add that worked)?
+            // Then modifying it succeeds.
+            _added = Shell_NotifyIcon(NimModify, ref data);
+            if (!_added) AppLog.Error("The notification area refused the icon");
             return;
         }
         data.uVersion = NotifyIconVersion4;

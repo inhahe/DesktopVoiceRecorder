@@ -36,6 +36,29 @@ public class KeyboardLayoutsTests
         }
     }
 
+    /// <summary>
+    /// A system-wide shortcut takes the key in every app, whatever layout each uses: one that types
+    /// on any installed layout is refused, not only on the layout this app's thread happens to use.
+    /// </summary>
+    [Fact]
+    public void A_shortcut_that_types_on_any_installed_layout_is_refused()
+    {
+        var german = Loaded(0x0407, 0x0407);
+        var loadedHere = german is null;
+        german ??= LoadKeyboardLayout("00000407", KlfNoTellShell); // not activated: this thread keeps its own
+        try
+        {
+            var problem = KeyboardLayouts.Problem(new Hotkey(ModifierKeys.Control | ModifierKeys.Alt, Key.Q));
+            Assert.NotNull(problem);
+            Assert.Contains("@", problem);
+            Assert.Null(KeyboardLayouts.Problem(new Hotkey(ModifierKeys.Control | ModifierKeys.Alt, Key.F9)));
+        }
+        finally
+        {
+            if (loadedHere) UnloadKeyboardLayout(german.Value);
+        }
+    }
+
     private const uint KlfNoTellShell = 0x80;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
