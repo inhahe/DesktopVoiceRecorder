@@ -76,6 +76,8 @@ public sealed class Recorder : IDisposable
     private CaptureMode _takeMode;
     private int _flakyCount;
     private DateTime _lastOpen;
+    private volatile string? _takeDirectory;
+    private int _checkingDisk;
     private bool _disposed;
 
     /// <param name="backend">The capture devices.</param>
@@ -89,7 +91,9 @@ public sealed class Recorder : IDisposable
         _post = post;
         _freeBytes = freeBytes ?? StorageInfo.FreeBytes;
         _backend.InputsChanged += OnBackendInputsChanged;
-        _diskTimer = new Timer(_ => _post(CheckDiskSpace), null, Timeout.Infinite, Timeout.Infinite);
+        // On a timer thread, not the owning one: the free-space query can block for the OS's timeout
+        // when the folder is on a network share that has dropped.
+        _diskTimer = new Timer(_ => CheckDiskSpace(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     // --- configuration ------------------------------------------------------------
@@ -200,26 +204,28 @@ public sealed class Recorder : IDisposable
     // --- recording ------------------------------------------------------------------
 
     /// <summary>
-    /// Starts a take into <paramref name="path"/> (an existing empty file the caller reserved; see
-    /// <see cref="FileNaming.ReserveUniqueFile"/>). Stops monitoring first if it was on.
+    /// Starts a take into <paramref name="path"/>, an existing empty file the caller reserved (see
+    /// <see cref="FileNaming.ReserveUniqueFile"/>). Stops monitoring first if it was on. If the take
+    /// can't start, the reservation is removed again, so nothing is left behind.
     /// </summary>
     /// <exception cref="InputUnavailableException">The chosen input isn't attached. Nothing is recorded in its place.</exception>
     /// <exception cref="MicrophoneAccessDeniedException">Windows' privacy settings block the microphone.</exception>
     public void StartRecording(AudioFormatSpec spec, string path)
     {
         if (State is RecorderState.Recording or RecorderState.Saving) throw new InvalidOperationException("Already recording.");
-        var target = InputDevices.Effective(Inputs, _input) ?? throw new InputUnavailableException(_input);
-        if (State == RecorderState.Monitoring) StopMonitoring();
-
-        // The engine starts the encoder on its own thread, and throws here if that fails.
-        var engine = NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path));
+        CaptureEngine? engine = null;
         try
         {
+            var target = InputDevices.Effective(Inputs, _input) ?? throw new InputUnavailableException(_input);
+            if (State == RecorderState.Monitoring) StopMonitoring();
+            // The engine starts the encoder on its own thread, and throws here if that fails.
+            engine = NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path));
             _stream = _backend.Open(target.Id, spec.SampleRate, spec.Channels, CaptureMode, engine);
         }
         catch
         {
-            engine.Dispose(); // aborts the encoder, deleting the empty output
+            engine?.Dispose(); // aborts the encoder, which deletes its output
+            DeleteReservation(path);
             throw;
         }
         _engine = engine;
@@ -228,11 +234,25 @@ public sealed class Recorder : IDisposable
         _takeMode = CaptureMode;
         CurrentFile = path;
         CurrentSpec = spec;
+        _takeDirectory = Path.GetDirectoryName(path);
         IsPaused = PausedForInput = false;
         InputProblem = null;
         State = RecorderState.Recording;
         _diskTimer.Change(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
         StateChanged?.Invoke();
+    }
+
+    /// <summary>Removes a reserved file that never received anything; never touches one with data in it.</summary>
+    private static void DeleteReservation(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length == 0) File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Left behind as an empty file, which harms nothing.
+        }
     }
 
     /// <summary>Pauses capture without finalising. The input is released while paused.</summary>
@@ -259,7 +279,6 @@ public sealed class Recorder : IDisposable
             return false;
         }
         IsPaused = PausedForInput = false;
-        InputProblem = null;
         StateChanged?.Invoke();
         return true;
     }
@@ -296,35 +315,14 @@ public sealed class Recorder : IDisposable
         InputProblem = null;
         StateChanged?.Invoke();
 
-        var engine = _engine;
-        var path = CurrentFile;
-        var rate = CurrentSpec!.SampleRate;
+        var (engine, path, rate) = (_engine, CurrentFile!, CurrentSpec!.SampleRate);
         var done = new TaskCompletionSource<StopReport>();
         var worker = new Thread(() =>
         {
-            Exception? error;
-            try
-            {
-                error = engine.Complete(failure);
-            }
-            catch (Exception e)
-            {
-                error = e;
-            }
-            var duration = TimeSpan.FromSeconds((double)engine.Frames / rate);
-            var clipped = engine.ClippedSamples;
-            engine.Dispose();
-            var kept = path is not null && File.Exists(path) && (error is null || new FileInfo(path).Length > 0) ? path : null;
-            var report = new StopReport(kept, error?.Message, clipped, duration);
+            var report = FinishTake(engine, failure, path, rate);
             _post(() =>
             {
-                if (ReferenceEquals(_engine, engine))
-                {
-                    _engine = null;
-                    CurrentFile = null;
-                    CurrentSpec = null;
-                    State = RecorderState.Idle;
-                }
+                if (ReferenceEquals(_engine, engine)) ClearTake();
                 StateChanged?.Invoke();
                 Stopped?.Invoke(report);
                 done.SetResult(report);
@@ -339,33 +337,64 @@ public sealed class Recorder : IDisposable
     }
 
     /// <summary>
-    /// Stops and finalises synchronously, for when there is no later: Windows is shutting down or
-    /// the app is exiting. Returns the report without raising <see cref="Stopped"/>.
+    /// Stops and finalises synchronously, for when there is no later: Windows is ending the session
+    /// or the app is exiting. Raises <see cref="StateChanged"/> (the session end can still be
+    /// cancelled, and the window must not go on describing a take that has ended) but not
+    /// <see cref="Stopped"/>: the caller reports the result itself, without dialogs, because Windows
+    /// may be waiting on it.
     /// </summary>
     public StopReport? StopNow()
     {
         if (State != RecorderState.Recording || _engine is null) return null;
         _diskTimer.Change(Timeout.Infinite, Timeout.Infinite);
         CloseStream();
-        var engine = _engine;
-        var error = engine.Complete(null);
-        var kept = CurrentFile is { } f && File.Exists(f) ? f : null; // a take with nothing in it was discarded
-        var report = new StopReport(kept, error?.Message, engine.ClippedSamples,
-            TimeSpan.FromSeconds((double)engine.Frames / CurrentSpec!.SampleRate));
+        var report = FinishTake(_engine, null, CurrentFile!, CurrentSpec!.SampleRate);
+        ClearTake();
+        StateChanged?.Invoke();
+        return report;
+    }
+
+    /// <summary>
+    /// Ends a take on <paramref name="engine"/>, blocking while its file is finalised, and says what
+    /// it left: the file if one is there (a take that captured nothing was discarded), and why it
+    /// ended early, if it did. The one end of a take that <see cref="StopAsync"/> and
+    /// <see cref="StopNow"/> share.
+    /// </summary>
+    private static StopReport FinishTake(CaptureEngine engine, Exception? failure, string path, int rate)
+    {
+        Exception? error;
+        try
+        {
+            error = engine.Complete(failure);
+        }
+        catch (Exception e)
+        {
+            error = e;
+        }
+        var report = new StopReport(File.Exists(path) ? path : null, error?.Message, engine.ClippedSamples,
+            TimeSpan.FromSeconds((double)engine.Frames / rate));
         engine.Dispose();
+        return report;
+    }
+
+    /// <summary>Back to idle once a take is over.</summary>
+    private void ClearTake()
+    {
         _engine = null;
         CurrentFile = null;
         CurrentSpec = null;
+        _takeDirectory = null;
         IsPaused = PausedForInput = false;
+        InputProblem = null;
         State = RecorderState.Idle;
-        return report;
     }
 
     // --- monitoring -------------------------------------------------------------------
 
     /// <summary>
     /// Opens the input for the meters without recording, so gain can be set before a take. Waits
-    /// for the input if it isn't attached.
+    /// for the input if it isn't attached, including when it goes between the device list and the
+    /// open; any other failure to open is thrown.
     /// </summary>
     public void StartMonitoring(int sampleRate, int channels)
     {
@@ -374,6 +403,7 @@ public sealed class Recorder : IDisposable
         _monitorChannels = channels;
         _engine = NewEngine(sampleRate, channels, encoder: null);
         State = RecorderState.Monitoring;
+        InputProblem = null;
         var target = InputDevices.Effective(Inputs, _input);
         if (target is not null)
         {
@@ -381,6 +411,10 @@ public sealed class Recorder : IDisposable
             {
                 _stream = _backend.Open(target.Id, sampleRate, channels, CaptureMode, _engine);
                 _lastOpen = DateTime.UtcNow;
+            }
+            catch (CaptureDeviceLostException)
+            {
+                // Gone between the list and the open: wait for it, as for one that isn't attached.
             }
             catch
             {
@@ -399,6 +433,7 @@ public sealed class Recorder : IDisposable
         CloseStream();
         _engine?.Dispose();
         _engine = null;
+        InputProblem = null;
         State = RecorderState.Idle;
         StateChanged?.Invoke();
     }
@@ -471,6 +506,7 @@ public sealed class Recorder : IDisposable
         {
             _stream = _backend.Open(target.Id, rate, channels, mode, _engine);
             _lastOpen = DateTime.UtcNow;
+            InputProblem = null;
             return true;
         }
         catch (Exception e)
@@ -546,13 +582,33 @@ public sealed class Recorder : IDisposable
         _ = StopCore(new IOException($"Writing the file failed: {error.Message}", error));
     }
 
+    /// <summary>
+    /// Runs on the timer's thread (see the constructor): only the decision is posted to the owning
+    /// thread. A query still blocked from last time makes this one skip, so a dead share can't pile
+    /// queries up.
+    /// </summary>
     private void CheckDiskSpace()
     {
-        if (State != RecorderState.Recording || CurrentFile is null) return;
-        var dir = Path.GetDirectoryName(CurrentFile)!;
-        var free = _freeBytes(dir);
-        if (free is > 0 and < LowDiskBytes)
-            _ = StopAsync($"The drive holding {dir} is almost full ({StorageInfo.FormatBytes(free)} left), so recording stopped.");
+        var dir = _takeDirectory;
+        if (dir is null || Interlocked.Exchange(ref _checkingDisk, 1) == 1) return;
+        try
+        {
+            var free = _freeBytes(dir);
+            if (free is > 0 and < LowDiskBytes)
+                _post(() =>
+                {
+                    if (State == RecorderState.Recording && _takeDirectory == dir)
+                        _ = StopAsync($"The drive holding {dir} is almost full ({StorageInfo.FormatBytes(free)} left), so recording stopped.");
+                });
+        }
+        catch (Exception e)
+        {
+            AppLog.Error($"Checking the free space of {dir} failed", e);
+        }
+        finally
+        {
+            Volatile.Write(ref _checkingDisk, 0);
+        }
     }
 
     public void Dispose()

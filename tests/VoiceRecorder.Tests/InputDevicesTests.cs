@@ -156,3 +156,21 @@ public class InputDevicesTests
         Assert.False(InputDevices.StereoFromMono(Unknown, 2));
     }
 }
+
+public class CaptureErrorTests
+{
+    [Theory]
+    [InlineData(unchecked((int)0x88890004))] // AUDCLNT_E_DEVICE_INVALIDATED
+    [InlineData(unchecked((int)0x8889000F))] // AUDCLNT_E_ENDPOINT_CREATE_FAILED: unplugged during Initialize
+    [InlineData(unchecked((int)0x80070490))] // E_NOTFOUND
+    public void Device_gone_errors_are_a_lost_device(int hresult)
+    {
+        var e = Capture.WasapiCaptureStream.Translate(new System.Runtime.InteropServices.COMException("x", hresult), "Mic");
+        Assert.IsType<Capture.CaptureDeviceLostException>(e);
+    }
+
+    [Fact]
+    public void Access_denied_is_the_privacy_block()
+        => Assert.IsType<Capture.MicrophoneAccessDeniedException>(
+            Capture.WasapiCaptureStream.Translate(new System.Runtime.InteropServices.COMException("x", unchecked((int)0x80070005)), "Mic"));
+}

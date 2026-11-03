@@ -61,6 +61,18 @@ through Windows' policy interface, which looks to the app exactly like an unplug
 - Bluetooth headsets, whose capture endpoint appears and disappears with the hands-free profile.
 - More than one capture device, and devices whose drivers refuse exclusive-mode probing.
 
+## A save folder on a dropped network share can still freeze the window when used
+
+What runs by itself (the free-space checks, the folder listing, the name preview) happens off the
+UI thread, so a share that drops doesn't freeze the window. What the user starts still touches the
+folder on the UI thread and waits out Windows' timeout (tens of seconds) before reporting the
+error: Record (creating the folder and reserving the file), choosing a folder (the test write),
+Open folder, renaming a recording, and setting up the folder's watcher when the folder changes. A
+take can't be written there anyway, so the cost is a wait rather than a lost recording.
+
+The proper fix is to make those actions asynchronous, with the window showing that it is waiting
+(Record especially, which would then need a "Starting…" state the recorder doesn't have).
+
 ## The storage estimate is approximate
 
 Free space divided by bytes per second: exact for WAV, nominal for the lossy formats (container

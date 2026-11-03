@@ -91,6 +91,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private string _folder = "";
     private string _filter = "";
     private volatile string? _recordingPath;
+    private int _listing;
     private RecordingItem? _selected;
     private string? _error;
 
@@ -215,23 +216,40 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         _debounce.Start();
     });
 
-    /// <summary>Re-lists the folder, keeping items (and their selection) that are unchanged.</summary>
-    public void Refresh()
+    /// <summary>
+    /// Re-lists the folder in the background, then applies the result here, keeping items (and
+    /// their selection) that are unchanged. In the background because on a network share that has
+    /// dropped, listing blocks for the OS's timeout. A listing overtaken by a newer one is dropped.
+    /// </summary>
+    public void Refresh() => _ = RefreshAsync();
+
+    private async Task RefreshAsync()
     {
-        List<FileInfo> files;
+        var version = ++_listing;
+        var folder = _folder;
+        var (files, error) = await Task.Run(() => List(folder));
+        if (version != _listing) return;
+        Error = error;
+        Apply(files);
+    }
+
+    /// <summary>The folder's audio files (their sizes and times read with the listing), or why not.</summary>
+    private static (List<FileInfo> Files, string? Error) List(string folder)
+    {
         try
         {
-            files = Directory.Exists(_folder)
-                ? new DirectoryInfo(_folder).EnumerateFiles().Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension)).ToList()
-                : [];
-            Error = Directory.Exists(_folder) || string.IsNullOrEmpty(_folder) ? null : "This folder doesn't exist yet. It will be created when you record.";
+            if (string.IsNullOrEmpty(folder)) return ([], null);
+            if (!Directory.Exists(folder)) return ([], "This folder doesn't exist yet. It will be created when you record.");
+            return (new DirectoryInfo(folder).EnumerateFiles().Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension)).ToList(), null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            files = [];
-            Error = $"Can't read this folder: {e.Message}";
+            return ([], $"Can't read this folder: {e.Message}");
         }
+    }
 
+    private void Apply(List<FileInfo> files)
+    {
         var byPath = files.ToDictionary(f => f.FullName, StringComparer.OrdinalIgnoreCase);
         for (var i = Items.Count - 1; i >= 0; i--)
             if (!byPath.TryGetValue(Items[i].Path, out var f) || !Items[i].SameAs(f) && !Items[i].IsRecording)

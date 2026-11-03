@@ -119,7 +119,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         PromptDismissCommand = new RelayCommand(DismissPrompt);
         OpenPrivacySettingsCommand = new RelayCommand(() => Shell.Open(MicrophonePrivacy.SettingsUri));
         OpenSoundSettingsCommand = new RelayCommand(Shell.OpenSoundRecordingSettings);
-        ShowStatusFileCommand = new RelayCommand(() => Shell.Reveal(_statusFile!), () => _statusFile is not null && File.Exists(_statusFile));
+        ShowStatusFileCommand = new RelayCommand(ShowStatusFile, () => _statusFile is not null);
         ChangeFolderCommand = new RelayCommand(ChangeFolder, () => !_recorder.IsRecording);
         OpenFolderCommand = new RelayCommand(OpenFolder);
 
@@ -226,6 +226,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         RecorderState.Recording when _recorder.CapturingFrom is { } d => $"Recording from {d}",
         RecorderState.Recording when _recorder.PausedForInput => $"Waiting for {InputDevices.DisplayName(_recorder.Input)}",
         RecorderState.Monitoring when _recorder.CapturingFrom is { } d => $"Monitoring {d}",
+        RecorderState.Monitoring when _recorder.InputProblem is { } problem && !InputMissing =>
+            $"Couldn't open {InputDevices.DisplayName(_recorder.Input)} ({problem}). Choose it again to retry.",
         RecorderState.Monitoring => $"Waiting for {InputDevices.DisplayName(_recorder.Input)} to be connected",
         _ => null,
     };
@@ -455,20 +457,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         catch (Exception e) when (e is InputUnavailableException or CaptureDeviceLostException)
         {
-            DeleteIfEmpty(path);
             RequireInput(Record); // unplugged between the check and the open
             return;
         }
         catch (MicrophoneAccessDeniedException e)
         {
-            DeleteIfEmpty(path);
             CheckPrivacy(denied: true);
             _view?.ShowError("Microphone blocked", e.Message);
             return;
         }
         catch (Exception e)
         {
-            DeleteIfEmpty(path);
             AppLog.Error($"Starting a recording to {path} failed", e);
             _view?.ShowError("Recording failed", e.Message);
             return;
@@ -482,17 +481,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.SetFolder(folder);
         Recordings.SetRecording(path);
         ClearStatus();
-    }
-
-    private static void DeleteIfEmpty(string path)
-    {
-        try
-        {
-            if (File.Exists(path) && new FileInfo(path).Length == 0) File.Delete(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
     }
 
     private void PauseOrResume()
@@ -541,7 +529,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Finalises a take synchronously: Windows is ending the session, or the app crashed.</summary>
     public void SaveNow()
     {
-        if (_recorder.StopNow() is { } report) AppLog.Info($"Saved on the way out: {report.File}, {report.Duration}, error {report.Error ?? "none"}");
+        if (_recorder.StopNow() is not { } report) return;
+        AppLog.Info($"Saved on the way out: {report.File}, {report.Duration}, error {report.Error ?? "none"}");
+        // Windows may yet cancel the shutdown, and then the window carries on: it must describe the
+        // take as ended. The status line only; a dialog could hold up the shutdown.
+        Setup.Unlock();
+        Recordings.SetRecording(null);
+        if (report.File is { } file)
+            SetStatus($"The recording was stopped and saved as {Path.GetFileName(file)}.", file: file);
     }
 
     /// <summary>Stops a take and waits for its file, for the window closing.</summary>
@@ -751,6 +746,18 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     }
 
     private void ClearStatus() => SetStatus("", file: null);
+
+    /// <summary>
+    /// "Show in folder" on the status line. Whether the file is still there is checked on the
+    /// click, not in the command's CanExecute: WPF re-evaluates that on every input event, and a
+    /// file check there would freeze the window while the folder is on a share that has dropped.
+    /// </summary>
+    private void ShowStatusFile()
+    {
+        if (_statusFile is not { } file) return;
+        if (File.Exists(file)) Shell.Reveal(file);
+        else SetStatus($"{Path.GetFileName(file)} is no longer there: it was moved, renamed or deleted.");
+    }
 
     public string VersionText => "v" + (typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "?");
 

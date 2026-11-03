@@ -118,6 +118,7 @@ public sealed class AppSettings
         RecentBaseNames = FileNaming.MergeRecent(RecentBaseNames, baseName).ToList();
 
     /// <summary>The folder recordings go into, or the default one when none has been chosen.</summary>
+    [JsonIgnore]
     public string EffectiveSaveDirectory => string.IsNullOrWhiteSpace(SaveDirectory) ? DefaultSaveDirectory : SaveDirectory;
 
     /// <summary>Documents\Voice Recordings.</summary>

@@ -87,21 +87,26 @@ public partial class App : Application
 
     /// <summary>
     /// An error in the UI: report it and carry on. A recording in progress is left running; its
-    /// capture and encoding happen on threads of their own and were not involved.
+    /// capture and encoding happen on threads of their own and were not involved. An error while
+    /// starting is the exception: there is no window to carry on in, and with the error handled the
+    /// process would linger with none, so it exits.
     /// </summary>
     private void OnDispatcherException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         AppLog.Error("Unhandled UI exception", e.Exception);
-        MessageBox.Show($"Something went wrong:\n\n{e.Exception.Message}\n\nDetails are in the log ({AppLog.FilePath}).",
-            "Voice Recorder", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
+        var starting = MainWindow is not { IsLoaded: true };
+        MessageBox.Show($"{(starting ? "Voice Recorder couldn't start" : "Something went wrong")}:\n\n{e.Exception.Message}\n\nDetails are in the log ({AppLog.FilePath}).",
+            "Voice Recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+        if (starting) Shutdown(1);
     }
 
     /// <summary>
     /// The process is about to die: save what has been recorded before it does. This runs on the
     /// faulting worker thread (UI exceptions are handled above), and the recorder belongs to the UI
-    /// thread, so the save is handed to it. Only if the UI thread doesn't take it within a few seconds
-    /// (it may be the thing that is stuck) is it done here, as the last chance to finish the file.
+    /// thread, so the save is handed to it. Only if the UI thread never even starts it (it may be the
+    /// thing that is stuck) is it done here instead, as the last chance to finish the file; once the
+    /// UI thread has started it, it is left to finish there, never run twice at once.
     /// </summary>
     private void OnFatalException(object sender, UnhandledExceptionEventArgs e)
     {
@@ -111,8 +116,8 @@ public partial class App : Application
         {
             var op = Dispatcher.BeginInvoke(vm.SaveNow, DispatcherPriority.Send);
             if (op.Wait(TimeSpan.FromSeconds(5)) == DispatcherOperationStatus.Completed) return;
-            op.Abort();
-            vm.SaveNow();
+            if (op.Abort()) vm.SaveNow(); // never started: do it here
+            else op.Wait(TimeSpan.FromSeconds(60)); // started: let the UI thread finish the file
         }
         catch (Exception ex)
         {

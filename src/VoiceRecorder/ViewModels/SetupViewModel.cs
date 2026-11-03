@@ -26,8 +26,14 @@ public sealed class SetupViewModel : ViewModelBase
     private readonly Func<IReadOnlyList<InputOption>> _inputs;
     private readonly Func<InputSelection> _selection;
     private readonly Func<DateTime> _now;
+    private readonly Func<string, bool> _fileExists;
     private string _baseName = "";
     private string? _autoName;
+    private string? _reusedName;
+    private bool _storageBusy;
+    private (string BaseName, string Extension, string Folder)? _resolvedFor;
+    private string? _resolvedName;
+    private int _resolving;
     private string? _freshChoice;
     private IReadOnlyList<NameChoice> _nameChoices = [];
     private bool _isLocked;
@@ -38,14 +44,16 @@ public sealed class SetupViewModel : ViewModelBase
     /// <param name="inputs">The attached devices, for the advice about the input.</param>
     /// <param name="selection">The chosen input.</param>
     /// <param name="now">The clock timestamp names are made from.</param>
+    /// <param name="fileExists">Whether a file is at a path, for the name preview's suffix.</param>
     public SetupViewModel(AppSettings settings, EncoderCatalog catalog, Func<IReadOnlyList<InputOption>> inputs,
-        Func<InputSelection> selection, Func<DateTime>? now = null)
+        Func<InputSelection> selection, Func<DateTime>? now = null, Func<string, bool>? fileExists = null)
     {
         _settings = settings;
         _catalog = catalog;
         _inputs = inputs;
         _selection = selection;
         _now = now ?? (() => DateTime.Now);
+        _fileExists = fileExists ?? File.Exists;
         Picker = new FormatPickerViewModel(catalog, settings.DefaultSpec(catalog));
         Picker.SpecChanged += OnSpecChanged;
         FixRateCommand = new RelayCommand(FixRate, () => RateWarningFix is not null && !IsLocked);
@@ -80,10 +88,32 @@ public sealed class SetupViewModel : ViewModelBase
         {
             if (IsLocked) return _lockedFileName is null ? null : $"Recording to {_lockedFileName}";
             if (NameError is not null) return null;
-            var name = FileNaming.NextAvailableName(BaseName.Trim(), Spec.Format.Extension(),
-                n => File.Exists(Path.Combine(_settings.EffectiveSaveDirectory, n)));
-            return $"Will save as {name}";
+            var lookup = NameLookup();
+            // Until the lookup for this name is back, the name without a suffix: almost always the
+            // answer, so the line doesn't flicker as the name is typed.
+            return $"Will save as {(lookup == _resolvedFor ? _resolvedName : $"{lookup.BaseName}.{lookup.Extension}")}";
         }
+    }
+
+    /// <summary>What decides the suffix: the name, the format's extension and the folder.</summary>
+    private (string BaseName, string Extension, string Folder) NameLookup() =>
+        (BaseName.Trim(), Spec.Format.Extension(), _settings.EffectiveSaveDirectory);
+
+    /// <summary>
+    /// Finds the first free "_2", "_3", … for the name, in the background: each candidate is a check
+    /// for an existing file, which on a network share that has dropped blocks for the OS's timeout,
+    /// and this runs on every keystroke. A lookup overtaken by a newer one is dropped.
+    /// </summary>
+    private async Task ResolveNameAsync()
+    {
+        var version = ++_resolving;
+        if (IsLocked || NameError is not null) return;
+        var lookup = NameLookup();
+        var name = await Task.Run(() => FileNaming.NextAvailableName(lookup.BaseName, lookup.Extension,
+            n => _fileExists(Path.Combine(lookup.Folder, n))));
+        if (version != _resolving) return;
+        (_resolvedFor, _resolvedName) = (lookup, name);
+        Raise(nameof(ResolvedNameText));
     }
 
     /// <summary>The ▾ list: a fresh timestamp, then the remembered names.</summary>
@@ -105,10 +135,12 @@ public sealed class SetupViewModel : ViewModelBase
         if (_settings.ReuseLastFilename && recent.Count > 0)
         {
             _autoName = null;
+            _reusedName = recent[0];
             BaseName = recent[0];
         }
         else
         {
+            _reusedName = null;
             _autoName = FreshName();
             BaseName = _autoName;
         }
@@ -210,7 +242,10 @@ public sealed class SetupViewModel : ViewModelBase
     private void ApplySettings(AudioFormatSpec oldDefaults)
     {
         Picker.Spec = Normalised(Spec) == Normalised(oldDefaults) ? _settings.DefaultSpec(_catalog) : Spec;
-        RefreshAutoName(); // the pattern may have changed
+        // A name the app chose and nobody has typed over starts again under the new settings (reuse
+        // turned off, the remembered names forgotten, a new pattern); a typed one is kept.
+        if (NameIsTimestamp || (_reusedName is not null && BaseName == _reusedName)) ResetName();
+        RefreshAutoName();
         RaiseDefaults();
         RaiseNameDerived();
         RefreshStorage();
@@ -296,11 +331,31 @@ public sealed class SetupViewModel : ViewModelBase
         ? "Free space unknown"
         : $"{StorageInfo.FormatDuration(StorageInfo.AvailableSeconds(_freeBytes, Spec))} of audio fits ({StorageInfo.FormatBytes(_freeBytes)} free)";
 
-    /// <summary>Re-reads the free space (cheap, but not free: it's a system call). Call every few seconds.</summary>
-    public void RefreshStorage()
+    /// <summary>
+    /// Re-reads the free space, in the background: on a network share that has dropped the query
+    /// blocks for the OS's timeout, which would freeze the window. Call every few seconds.
+    /// </summary>
+    public void RefreshStorage() => _ = RefreshStorageAsync();
+
+    private async Task RefreshStorageAsync()
     {
-        _freeBytes = StorageInfo.FreeBytes(_settings.EffectiveSaveDirectory);
-        RaiseStorage();
+        if (_storageBusy) return; // the one in flight re-reads if the folder changes meanwhile
+        _storageBusy = true;
+        try
+        {
+            string folder;
+            do
+            {
+                folder = _settings.EffectiveSaveDirectory;
+                _freeBytes = await Task.Run(() => StorageInfo.FreeBytes(folder));
+            }
+            while (folder != _settings.EffectiveSaveDirectory);
+            RaiseStorage();
+        }
+        finally
+        {
+            _storageBusy = false;
+        }
     }
 
     public void OnFolderChanged()
@@ -356,5 +411,9 @@ public sealed class SetupViewModel : ViewModelBase
     /// <summary>Files appeared or went: the "will save as" suffix may have changed.</summary>
     public void OnFilesChanged() => RaiseNameDerived();
 
-    private void RaiseNameDerived() => Raise(nameof(NameError), nameof(ResolvedNameText));
+    private void RaiseNameDerived()
+    {
+        Raise(nameof(NameError), nameof(ResolvedNameText));
+        _ = ResolveNameAsync();
+    }
 }

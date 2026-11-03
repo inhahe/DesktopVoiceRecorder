@@ -11,6 +11,11 @@ namespace VoiceRecorder.App.Controls;
 /// Green below -12 dB, amber to -3 dB, red above. Bars rise instantly and fall at a fixed rate, the
 /// way hardware meters do, so a brief peak is visible long enough to see.
 /// </summary>
+/// <remarks>
+/// Drawn every frame while active, so nothing that doesn't change is rebuilt per frame: the theme
+/// brushes are resource references (WPF updates them when the theme changes), and the scale's
+/// labels and the hold mark's pen are cached until a brush or the DPI changes.
+/// </remarks>
 public sealed class LevelMeterView : FrameworkElement
 {
     private const float FloorDb = -60f;
@@ -27,14 +32,34 @@ public sealed class LevelMeterView : FrameworkElement
     public static readonly DependencyProperty ChannelsProperty = DependencyProperty.Register(
         nameof(Channels), typeof(int), typeof(LevelMeterView), new FrameworkPropertyMetadata(1, FrameworkPropertyMetadataOptions.AffectsRender));
 
+    private static readonly DependencyProperty TrackBrushProperty = ThemeBrush("TrackBrush", Brushes.WhiteSmoke);
+    private static readonly DependencyProperty TextBrushProperty = ThemeBrush("TextBrush", Brushes.Gray);
+    private static readonly DependencyProperty GreenBrushProperty = ThemeBrush("GreenBrush", Brushes.Green);
+    private static readonly DependencyProperty AmberBrushProperty = ThemeBrush("AmberBrush", Brushes.Orange);
+    private static readonly DependencyProperty RedBrushProperty = ThemeBrush("RedBrush", Brushes.Red);
+    private static readonly DependencyProperty HoldBrushProperty = ThemeBrush("HoldBrush", Brushes.Black);
+
+    private static DependencyProperty ThemeBrush(string name, Brush fallback) => DependencyProperty.Register(
+        name, typeof(Brush), typeof(LevelMeterView),
+        new FrameworkPropertyMetadata(fallback, FrameworkPropertyMetadataOptions.AffectsRender, (d, _) => ((LevelMeterView)d).ClearCache()));
+
     private float[] _level = [FloorDb];
     private float[] _hold = [FloorDb];
     private double[] _holdAge = [0];
     private TimeSpan _last;
     private bool _rendering;
+    private FormattedText[]? _tickLabels;
+    private FormattedText[]? _channelLabels;
+    private Pen? _holdPen;
 
     public LevelMeterView()
     {
+        SetResourceReference(TrackBrushProperty, "ControlFillColorSecondaryBrush");
+        SetResourceReference(TextBrushProperty, "TextFillColorTertiaryBrush");
+        SetResourceReference(GreenBrushProperty, "SystemFillColorSuccessBrush");
+        SetResourceReference(AmberBrushProperty, "SystemFillColorCautionBrush");
+        SetResourceReference(RedBrushProperty, "SystemFillColorCriticalBrush");
+        SetResourceReference(HoldBrushProperty, "TextFillColorPrimaryBrush");
         Loaded += (_, _) => Wake();
         Unloaded += (_, _) => Sleep();
     }
@@ -56,6 +81,21 @@ public sealed class LevelMeterView : FrameworkElement
     {
         get => (int)GetValue(ChannelsProperty);
         set => SetValue(ChannelsProperty, value);
+    }
+
+    private Brush Theme(DependencyProperty p) => (Brush)GetValue(p);
+
+    private void ClearCache()
+    {
+        _tickLabels = null;
+        _channelLabels = null;
+        _holdPen = null;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        ClearCache();
+        base.OnDpiChanged(oldDpi, newDpi);
     }
 
     private void Wake()
@@ -114,12 +154,14 @@ public sealed class LevelMeterView : FrameworkElement
         var w = ActualWidth;
         var h = ActualHeight;
         if (w <= 0 || h <= 0) return;
-        var track = (TryFindResource("ControlFillColorSecondaryBrush") as Brush) ?? Brushes.WhiteSmoke;
-        var text = (TryFindResource("TextFillColorTertiaryBrush") as Brush) ?? Brushes.Gray;
-        var green = (TryFindResource("SystemFillColorSuccessBrush") as Brush) ?? Brushes.Green;
-        var amber = (TryFindResource("SystemFillColorCautionBrush") as Brush) ?? Brushes.Orange;
-        var red = (TryFindResource("SystemFillColorCriticalBrush") as Brush) ?? Brushes.Red;
-        var holdPen = new Pen((TryFindResource("TextFillColorPrimaryBrush") as Brush) ?? Brushes.Black, 2);
+        var text = Theme(TextBrushProperty);
+        _tickLabels ??= Ticks.Select(t => Label(t == 0 ? "0" : t.ToString(CultureInfo.InvariantCulture), 9, text)).ToArray();
+        _channelLabels ??= [Label("L", 10, text), Label("R", 10, text)];
+        _holdPen ??= Frozen(new Pen(Theme(HoldBrushProperty), 2));
+        var track = Theme(TrackBrushProperty);
+        var green = Theme(GreenBrushProperty);
+        var amber = Theme(AmberBrushProperty);
+        var red = Theme(RedBrushProperty);
 
         const double scaleHeight = 14, gap = 3, labelWidth = 12;
         var channels = _level.Length;
@@ -132,7 +174,7 @@ public sealed class LevelMeterView : FrameworkElement
         for (var c = 0; c < channels; c++)
         {
             var y = c * (barH + gap);
-            if (channels > 1) dc.DrawText(Label(c == 0 ? "L" : "R", 10, text), new Point(0, y + (barH - 12) / 2));
+            if (channels > 1 && c < 2) dc.DrawText(_channelLabels[c], new Point(0, y + (barH - 12) / 2));
             dc.DrawRoundedRectangle(track, null, new Rect(left, y, width, barH), 2, 2);
             var level = _level[c];
             // Three zones, each drawn up to the level.
@@ -142,14 +184,14 @@ public sealed class LevelMeterView : FrameworkElement
             if (_hold[c] > FloorDb + 0.5f)
             {
                 var hx = X(_hold[c]);
-                dc.DrawLine(holdPen, new Point(hx, y), new Point(hx, y + barH));
+                dc.DrawLine(_holdPen, new Point(hx, y), new Point(hx, y + barH));
             }
         }
 
-        foreach (var t in Ticks)
+        for (var i = 0; i < Ticks.Length; i++)
         {
-            var ft = Label(t == 0 ? "0" : t.ToString(CultureInfo.InvariantCulture), 9, text);
-            var x = Math.Clamp(X(t) - ft.Width / 2, left, w - ft.Width);
+            var ft = _tickLabels[i];
+            var x = Math.Clamp(X(Ticks[i]) - ft.Width / 2, left, w - ft.Width);
             dc.DrawText(ft, new Point(x, barArea + 1));
         }
     }
@@ -160,6 +202,12 @@ public sealed class LevelMeterView : FrameworkElement
         var x0 = x(from);
         var x1 = x(Math.Min(level, to));
         if (x1 > x0) dc.DrawRectangle(brush, null, new Rect(x0, y, x1 - x0, barH));
+    }
+
+    private static Pen Frozen(Pen pen)
+    {
+        if (pen.CanFreeze) pen.Freeze();
+        return pen;
     }
 
     private FormattedText Label(string s, double size, Brush brush) => new(s, CultureInfo.CurrentUICulture,

@@ -92,6 +92,7 @@ for a desktop rather than a phone.
 | Ctrl+S | Stop and save |
 | Ctrl+M | Monitor input levels |
 | Ctrl+N | Edit the next file name |
+| Alt+Down / F4 | In the file name: list the remembered names and a fresh timestamp |
 | Ctrl+F | Filter the recordings |
 | Ctrl+, | Settings |
 | F5 | Refresh the recordings |

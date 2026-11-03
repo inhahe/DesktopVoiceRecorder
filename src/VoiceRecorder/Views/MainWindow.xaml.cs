@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Shell;
-using Microsoft.Win32;
 using VoiceRecorder.App.Infrastructure;
 using VoiceRecorder.App.ViewModels;
 using VoiceRecorder.Devices;
@@ -61,15 +60,7 @@ public partial class MainWindow : Window, IMainView
         MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    public string? PickFolder(string initial)
-    {
-        var dialog = new OpenFolderDialog
-        {
-            Title = "Choose where recordings are saved",
-            InitialDirectory = System.IO.Directory.Exists(initial) ? initial : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-        };
-        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
-    }
+    public string? PickFolder(string initial) => FolderPicker.Pick(this, initial);
 
     public void Attention()
     {
@@ -178,7 +169,7 @@ public partial class MainWindow : Window, IMainView
     {
         var device = InputDevices.Effective(_vm.Recorder.Inputs, _vm.Recorder.Input);
         var settingsVm = new SettingsViewModel(_vm.Settings, _vm.Catalog, device);
-        var window = new SettingsWindow(settingsVm, _vm.IsRecording, PickFolder) { Owner = this };
+        var window = new SettingsWindow(settingsVm, _vm.IsRecording) { Owner = this };
         if (window.ShowDialog() != true) return;
         var oldFolder = _vm.Settings.EffectiveSaveDirectory;
         if (!string.Equals(settingsVm.Folder, oldFolder, StringComparison.OrdinalIgnoreCase)

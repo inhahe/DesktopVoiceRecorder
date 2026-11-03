@@ -292,6 +292,9 @@ public class SettingsStoreTests
         Assert.Equal(CaptureMode.Raw, back.CaptureMode);
         Assert.Equal(["Interview"], back.RecentBaseNames);
 
+        // Derived values aren't stored: editing one in the file would do nothing.
+        Assert.DoesNotContain("effectiveSaveDirectory", File.ReadAllText(dir.File("s.json")));
+
         File.WriteAllText(dir.File("s.json"), "{ not json");
         var fallback = store.Load(out problem);
         Assert.NotNull(problem);

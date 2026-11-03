@@ -72,6 +72,55 @@ public class SetupViewModelTests : IDisposable
     }
 
     [Fact]
+    public void Turning_name_reuse_off_replaces_an_untouched_remembered_name()
+    {
+        var settings = Settings(reuseLast: true);
+        settings.RememberBaseName("Interview");
+        var setup = Make(settings);
+        Assert.Equal("Interview", setup.BaseName);
+        var before = settings.DefaultSpec(Catalog);
+        settings.ReuseLastFilename = false;
+        setup.OnSettingsChanged(before);
+        Assert.Equal("Recording_20261102_090000", setup.BaseName);
+    }
+
+    [Fact]
+    public void A_settings_change_keeps_a_typed_name()
+    {
+        var settings = Settings(reuseLast: true);
+        settings.RememberBaseName("Interview");
+        var setup = Make(settings);
+        setup.BaseName = "Lecture";
+        var before = settings.DefaultSpec(Catalog);
+        settings.ReuseLastFilename = false;
+        setup.OnSettingsChanged(before);
+        Assert.Equal("Lecture", setup.BaseName);
+    }
+
+    [Fact]
+    public async Task The_preview_looks_the_suffix_up_off_the_owning_thread()
+    {
+        using var gate = new ManualResetEventSlim();
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A file check that blocks until released, like one on a network share that has dropped.
+        var setup = new SetupViewModel(Settings(), Catalog, () => [], () => InputSelection.Automatic, () => _now,
+            path => gate.Wait(TimeSpan.FromSeconds(10)) && taken.Contains(Path.GetFileName(path)));
+        var ext = setup.Spec.Format.Extension();
+        taken.Add($"Interview.{ext}");
+        setup.BaseName = "Interview";
+
+        var shown = Task.Run(() => setup.ResolvedNameText);
+        Assert.True(await Task.WhenAny(shown, Task.Delay(TimeSpan.FromSeconds(2))) == shown, "Reading the preview waited for the file check.");
+        Assert.Equal($"Will save as Interview.{ext}", await shown); // the bare name until the lookup is back
+
+        gate.Set();
+        var expected = $"Will save as Interview_2.{ext}";
+        for (var deadline = DateTime.UtcNow.AddSeconds(5); setup.ResolvedNameText != expected && DateTime.UtcNow < deadline;)
+            await Task.Delay(10);
+        Assert.Equal(expected, setup.ResolvedNameText);
+    }
+
+    [Fact]
     public void Settings_changed_during_a_take_wait_for_it_to_end()
     {
         var settings = Settings();

@@ -39,11 +39,20 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 | `wasapi-capture` (one per open stream, MTA) | Waits on WASAPI's event, copies each packet out | `ICaptureSink.OnAudio` → the engine's queue |
 | `capture-processing` (one per engine, MTA) | Starts the encoder; gain, clip count, meters, encode; ends the take | Volatile counters; failures posted to the UI |
 | `finish-take` (per stop) | Waits for the engine to drain and finalise | Posts the `StopReport` to the UI |
-| Thread pool | Device enumeration and probes, notification callbacks, recording lengths | `InputsChanged`, posted to the UI |
+| Thread pool | Device enumeration and probes, notification callbacks, recording lengths, free-space queries, folder listings | `InputsChanged`, posted to the UI; awaited results |
 
 - **The Recorder is single-threaded by contract.** Every public member runs on the UI thread, and
   everything from elsewhere arrives through the `post` delegate (`Dispatcher.BeginInvoke`) before it
   touches state. So no state in `Recorder` is locked. Tests pass a queue they pump themselves.
+- **Nothing that can block on a drive runs on the UI thread.** Free space and folder listings can
+  stall for the OS's timeout (tens of seconds) when the folder is on a network share that has
+  dropped. The recorder's low-disk check queries on its timer's thread and posts only the decision,
+  skipping a tick while the last query is still blocked; the panel's storage estimate and the
+  recordings list are read on the thread pool and applied when they arrive, a result overtaken by a
+  newer request being dropped. So is the name preview's lookup of the `_2`, `_3` suffix, which runs
+  on every keystroke; it shows the bare name until the answer is back. No command's `CanExecute`
+  touches a drive, since WPF re-evaluates those on every input event. What is left on the UI thread
+  runs only when the user acts on the folder (see `known-issues.md`).
 - **Every encoder call happens on the processing thread.** Start, encode, finish and abort. Media
   Foundation's sink writer belongs to the apartment that created it and can't be marshalled out of
   it; started on the UI's STA thread and fed from the MTA processing thread, it failed its first
@@ -66,8 +75,10 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
    `name_2.ext`, … with `CreateNew`. Creating rather than checking is what makes "never overwrites"
    hold against a file appearing between the check and the open.
 3. `Recorder.StartRecording` resolves the input again, builds the engine (which starts the encoder
-   on its thread, overwriting the reserved empty file) and opens the capture stream. Any failure
-   discards the take and deletes the reserved file.
+   on its thread, overwriting the reserved empty file) and opens the capture stream. Any failure,
+   the input having gone between the check and the open included, aborts the encoder and removes
+   the reservation if it is still empty: `StartRecording` does it itself, so no caller's error path
+   can forget it and leave a zero-byte file in the list.
 4. Only once that succeeded is the typed base name remembered (`AppSettings.RememberBaseName`), and
    the panel locks into "This recording".
 
@@ -81,6 +92,9 @@ visible while recording and between takes.
   you set for further takes, which is what several takes in a row want. "Reset to defaults" and
   "Make these the defaults" appear only when it differs from them. A Settings change moves a panel
   that was still showing the old defaults; one you had changed keeps its choices, made valid again.
+  The name works the same way: one the app chose and nobody has typed over (a timestamp, or the
+  remembered name) starts again under the new settings, so turning name reuse off takes effect at
+  once; a typed name is kept.
 - **Locked while recording.** It then describes the take in progress ("This recording", "Recording
   to …") rather than the next one, and unlocks with the next starting name when the take ends. A
   Settings change made during the take waits until then (`OnSettingsChanged` while `IsLocked`), so
@@ -154,7 +168,8 @@ noticing.
   Elsewhere it opens as Standard and `EffectiveMode` says so, which the window reports. A take
   keeps the mode it started with (`RequestedMode`).
 - **Errors are sorted into three kinds** (`WasapiCaptureStream.Translate`): a lost device
-  (invalidated, not found, service restarting, or no data for 3 s) becomes
+  (invalidated, not found, the endpoint failing to be created because it went or changed during
+  the open, the service restarting, or no data for 3 s) becomes
   `CaptureDeviceLostException`, which the recorder treats as the input going; E_ACCESSDENIED
   becomes `MicrophoneAccessDeniedException`; anything else ends the take as a capture failure.
 - **Silent packets** (`AUDCLNT_BUFFERFLAGS_SILENT`) are delivered as zeros: their buffer contents
@@ -221,7 +236,10 @@ every point where a recording can begin or carry on.
   the taskbar badge turns to a warning. (The Android app's "Stay paused" only hides its prompt; a
   reconnect still resumes there.)
 - **Monitoring follows the same rules,** but simply waits for a missing input, since there is no
-  take to pause.
+  take to pause, and that includes one that goes between the device list and the open. A device
+  that is attached but won't open leaves it waiting with the reason in the status line ("Couldn't
+  open … Choose it again to retry"); choosing it again retries, as during a take. The problem
+  is cleared by the next successful open, and by monitoring or the take ending.
 
 ### Sample-rate advice
 
@@ -263,7 +281,10 @@ it runs at, so here it is read, not guessed.
   behind the audio already captured. Cleared from the UI thread, audio still in the queue would
   light them again, and the analyzer's arrays would be written by two threads at once.
 - Both meter controls pull from the recorder on `CompositionTarget.Rendering`, and only while there
-  is something to draw: when capture stops they ease to zero and unhook.
+  is something to draw: when capture stops they ease to zero and unhook. Since they draw every
+  frame, nothing that doesn't change is rebuilt per frame: the theme brushes are resource references
+  on private dependency properties (so a theme change reaches them without a lookup per frame), and
+  the labels, pens and the spectrum's gradient are cached until a brush, the DPI or the plot changes.
 
 ## A take keeps what it captured
 
@@ -276,6 +297,14 @@ it runs at, so here it is read, not guessed.
   full, drive removed), the drive falling below 64 MB free (checked every 2 s, so the file can still
   be finished), Windows ending the session (`OnSessionEnding` → `StopNow`, synchronous), the app
   exiting, or an unhandled exception that will end the process. Each reports what was kept.
+- **`StopNow` leaves the window idle.** Windows can still cancel a shutdown after the app has
+  answered, and the window then carries on, so the synchronous stop raises `StateChanged`, unlocks
+  the panel and puts the saved file in the status line (no dialog: Windows may be waiting). After an
+  unhandled exception the save is handed to the UI thread; it runs on the faulting thread instead
+  only if the UI thread never starts it, so the file is never finalised by two threads at once.
+- **An error during startup exits.** An error on the UI thread is otherwise reported and the window
+  carries on; before the main window has loaded there is no window to carry on in, so the app
+  reports that it couldn't start and exits rather than lingering without one.
 - **The finishing thread is a foreground thread,** so the process can't exit with a take half
   finalised.
 - **WAV survives being cut off.** The header is complete from the start with its sizes marked
@@ -315,11 +344,11 @@ be destroyed without a word.
 |---|---|
 | `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
 | `RecordingInfoTests` | Reading lengths, including an unfinished WAV. |
-| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, low disk, gain and clipping, monitoring. |
+| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, `StopNow` returning the window to idle, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open and retrying it). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
-| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing an untouched name but keeping a typed one, settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
-| `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection. |
+| `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
 | `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (including its timing being independent of buffer size and rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the

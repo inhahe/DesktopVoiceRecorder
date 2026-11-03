@@ -120,7 +120,8 @@ public partial class NameBox : UserControl
                 (List.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem)?.Focus();
                 e.Handled = true;
                 break;
-            case Key.Down when (Keyboard.Modifiers & ModifierKeys.Alt) != 0:
+            // With Alt held, WPF reports the key as Key.System and the real one in SystemKey.
+            case Key.System when e.SystemKey == Key.Down:
             case Key.F4:
                 ShowAll();
                 e.Handled = true;

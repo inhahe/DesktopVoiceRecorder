@@ -352,6 +352,7 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         const int E_ACCESSDENIED = unchecked((int)0x80070005);
         const int E_NOTFOUND = unchecked((int)0x80070490);
         const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+        const int AUDCLNT_E_ENDPOINT_CREATE_FAILED = unchecked((int)0x8889000F); // Initialize on a device unplugged or reconfigured meanwhile
         const int AUDCLNT_E_DEVICE_IN_USE = unchecked((int)0x8889000A);
         const int AUDCLNT_E_SERVICE_NOT_RUNNING = unchecked((int)0x88890010);
         const int AUDCLNT_E_RESOURCES_INVALIDATED = unchecked((int)0x88890026);
@@ -359,7 +360,8 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         return e.HResult switch
         {
             E_ACCESSDENIED => new MicrophoneAccessDeniedException(),
-            E_NOTFOUND or AUDCLNT_E_DEVICE_INVALIDATED or AUDCLNT_E_RESOURCES_INVALIDATED or AUDCLNT_E_SERVICE_NOT_RUNNING =>
+            E_NOTFOUND or AUDCLNT_E_DEVICE_INVALIDATED or AUDCLNT_E_ENDPOINT_CREATE_FAILED
+                or AUDCLNT_E_RESOURCES_INVALIDATED or AUDCLNT_E_SERVICE_NOT_RUNNING =>
                 new CaptureDeviceLostException($"{deviceName} was disconnected or reconfigured.", e),
             AUDCLNT_E_DEVICE_IN_USE => new IOException($"{deviceName} is being used exclusively by another app.", e),
             _ when e is UnauthorizedAccessException => new MicrophoneAccessDeniedException(),

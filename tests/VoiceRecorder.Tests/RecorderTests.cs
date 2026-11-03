@@ -525,6 +525,81 @@ public class RecorderTests : IDisposable
     }
 
     [Fact]
+    public void Stop_now_says_the_state_changed()
+    {
+        // Windows' session end can still be cancelled; the window must then show the take as over.
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        var changes = 0;
+        _recorder.StateChanged += () => changes++;
+        _recorder.StopNow();
+        Assert.True(changes > 0);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+        Assert.False(_recorder.IsPaused);
+    }
+
+    [Fact]
+    public void A_take_that_cannot_start_removes_its_reserved_file()
+    {
+        _backend.SetInputs(Webcam);
+        Pump();
+        _recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("reserved.wav");
+        File.WriteAllText(path, "");
+        Assert.Throws<InputUnavailableException>(() => _recorder.StartRecording(Spec, path));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void Monitoring_waits_for_a_device_that_went_during_the_open()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new CaptureDeviceLostException("gone");
+        _recorder.StartMonitoring(48000, 1); // doesn't throw
+        Assert.Equal(RecorderState.Monitoring, _recorder.State);
+        Assert.Null(_recorder.CapturingFrom);
+        _backend.SetInputs(Mic, Webcam);
+        Pump();
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void Monitoring_says_why_a_device_failed_and_retries_when_chosen_again()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        _backend.FailNextOpen = new IOException("in use exclusively");
+        _backend.Live!.Lose();
+        Pump();
+        Assert.Null(_recorder.CapturingFrom);
+        Assert.Contains("exclusively", _recorder.InputProblem);
+        _recorder.Input = InputSelection.Of(Mic);
+        Assert.NotNull(_recorder.CapturingFrom);
+        Assert.Null(_recorder.InputProblem);
+    }
+
+    [Fact]
+    public void The_free_space_check_runs_off_the_owning_thread()
+    {
+        var owner = Environment.CurrentManagedThreadId;
+        var checkedOn = new System.Collections.Concurrent.ConcurrentBag<int>();
+        using var recorder = new Recorder(_backend, (spec, path) => new FakeEncoder(spec, path), a => { lock (_posted) _posted.Enqueue(a); },
+            _ =>
+            {
+                checkedOn.Add(Environment.CurrentManagedThreadId);
+                return long.MaxValue;
+            });
+        recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("space.wav");
+        File.WriteAllText(path, "");
+        recorder.StartRecording(Spec, path);
+        Pump(() => !checkedOn.IsEmpty, timeoutMs: 6000);
+        Assert.DoesNotContain(owner, checkedOn);
+        recorder.StopNow();
+    }
+
+    [Fact]
     public void Stop_now_finishes_synchronously()
     {
         var path = Start(InputSelection.Of(Mic));
