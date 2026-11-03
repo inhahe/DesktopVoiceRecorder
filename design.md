@@ -323,8 +323,9 @@ it runs at, so here it is read, not guessed.
     previous read (`TakeBands`). A rise is what a read that missed analyses would miss (several
     analysed at once when the processing thread catches up after a stall: a click among the first
     has decayed by the last); a fall it can't miss, so a falling bar shows where it is now rather
-    than at the oldest of them. Only rises of the last half second count (a sliding-window maximum
-    per band, so a lower rise behind a higher one survives the higher one ageing out), so a window
+    than at the oldest of them. Only rises of the last half second count (each band keeps its rise
+    per analysis in a ring of the last half second's, every analysis writing its slot, so a lower
+    rise behind a higher one survives the higher one ageing out), so a window
     coming back from minimised doesn't flash a sound long past. The view then raises a bar at once
     and eases it down, so a short sound is drawn at the height the analyzer gave it;
   - after a reset the window starts as silence and the analyses run on the usual grid from the
