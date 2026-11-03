@@ -69,10 +69,15 @@ public sealed class SettingsViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Says so when Raw is chosen but the current device can't honour it.</summary>
-    public string? ModeNote => _mode == CaptureMode.Raw && _device is { RawSupported: false }
-        ? $"{_device.Name} has no raw mode, so standard processing will be used with it."
-        : "Applies from the next recording.";
+    /// <summary>Says so when the mode chosen can't be honoured, or what it costs; otherwise when it applies.</summary>
+    public string? ModeNote => _mode switch
+    {
+        CaptureMode.Raw when _device is { RawSupported: false } => $"{_device.Name} has no raw mode, so standard processing will be used with it.",
+        CaptureMode.Exclusive when _device is { NativeRates.Count: > 0 } d =>
+            $"{d.Name}'s hardware runs at {string.Join(", ", d.NativeRates.Select(AudioFormatSpec.HzLabel))}. At other rates, and while another app is using it, recordings are shared as in Standard. Applies from the next recording.",
+        CaptureMode.Exclusive => "Recordings at a rate the hardware doesn't run at, or while another app is using the microphone, are shared as in Standard. Applies from the next recording.",
+        _ => "Applies from the next recording.",
+    };
 
     // --- files ---------------------------------------------------------------------------
 

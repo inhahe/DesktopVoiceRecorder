@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using VoiceRecorder.Audio;
 using VoiceRecorder.Devices;
 using VoiceRecorder.Formats;
 
@@ -252,7 +253,10 @@ internal sealed class WasapiCaptureStream : ICaptureStream
 
     public string DeviceName { get; }
 
-    public CaptureMode EffectiveMode { get; }
+    /// <summary>Settled before the constructor returns: Exclusive becomes Standard where it can't be had.</summary>
+    public CaptureMode EffectiveMode { get; private set; }
+
+    public string? ModeNote { get; private set; }
 
     private void Run(int sampleRate, int channels, ICaptureSink sink)
     {
@@ -263,32 +267,51 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         {
             AudioCaptureClient capture;
             int blockAlign;
+            PcmLayout? native = null; // exclusive: the device's own layout, converted here
             try
             {
                 enumerator = new MMDeviceEnumerator();
                 device = enumerator.GetDevice(DeviceId);
                 if (device.State != DeviceState.Active) throw new CaptureDeviceLostException($"{DeviceName} isn't connected.");
-                client = device.CreateAudioClient();
-                if (client.SupportsAudioClient2)
+                if (EffectiveMode == CaptureMode.Exclusive)
                 {
-                    switch (EffectiveMode)
+                    (client, native, var refusal) = OpenExclusive(device, sampleRate, channels);
+                    if (native is null)
                     {
-                        case CaptureMode.Raw:
-                            client.SetClientProperties(AudioStreamCategory.Other, AudioClientStreamOptions.Raw);
-                            break;
-                        case CaptureMode.Voice:
-                            client.SetClientProperties(AudioStreamCategory.Communications);
-                            break;
+                        EffectiveMode = CaptureMode.Standard;
+                        ModeNote = $"{refusal}, so the recording is shared, as in Standard mode.";
+                        AppLog.Info($"Exclusive capture from {DeviceName} refused: {refusal}");
                     }
                 }
-                var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
-                blockAlign = format.BlockAlign;
-                client.Initialize(AudioClientShareMode.Shared,
-                    AudioClientStreamFlags.EventCallback | AudioClientStreamFlags.AutoConvertPcm |
-                    AudioClientStreamFlags.SrcDefaultQuality | AudioClientStreamFlags.NoPersist,
-                    BufferHns, 0, format, Guid.Empty);
-                client.SetEventHandle(_ready.SafeWaitHandle.DangerousGetHandle());
-                capture = client.AudioCaptureClient;
+                if (native is { } layout)
+                {
+                    blockAlign = layout.Channels * layout.ContainerBits / 8;
+                    AppLog.Info($"Exclusive capture from {DeviceName}: {sampleRate} Hz, {layout.Channels} ch, {layout.ContainerBits}-bit{(layout.IsFloat ? " float" : "")}");
+                }
+                else
+                {
+                    client = device.CreateAudioClient();
+                    if (client.SupportsAudioClient2)
+                    {
+                        switch (EffectiveMode)
+                        {
+                            case CaptureMode.Raw:
+                                client.SetClientProperties(AudioStreamCategory.Other, AudioClientStreamOptions.Raw);
+                                break;
+                            case CaptureMode.Voice:
+                                client.SetClientProperties(AudioStreamCategory.Communications);
+                                break;
+                        }
+                    }
+                    var format = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
+                    blockAlign = format.BlockAlign;
+                    client.Initialize(AudioClientShareMode.Shared,
+                        AudioClientStreamFlags.EventCallback | AudioClientStreamFlags.AutoConvertPcm |
+                        AudioClientStreamFlags.SrcDefaultQuality | AudioClientStreamFlags.NoPersist,
+                        BufferHns, 0, format, Guid.Empty);
+                    client.SetEventHandle(_ready.SafeWaitHandle.DangerousGetHandle());
+                }
+                capture = client!.AudioCaptureClient;
                 client.Start();
             }
             catch (Exception e)
@@ -302,10 +325,12 @@ internal sealed class WasapiCaptureStream : ICaptureStream
             }
 
             var silence = Array.Empty<float>();
+            var converted = Array.Empty<float>();
             var lastData = DateTime.UtcNow;
             while (!_stopping)
             {
-                _ready.WaitOne(500);
+                // Shared mode signals each packet; exclusive mode is polled, a fraction of its buffer at a time.
+                _ready.WaitOne(native is null ? 500 : 10);
                 if (_stopping) break;
                 var gotData = false;
                 for (var packet = capture.GetNextPacketSize(); packet > 0 && !_stopping; packet = capture.GetNextPacketSize())
@@ -316,6 +341,12 @@ internal sealed class WasapiCaptureStream : ICaptureStream
                     {
                         if (silence.Length < samples) silence = new float[samples];
                         sink.OnAudio(this, silence.AsSpan(0, samples));
+                    }
+                    else if (native is { } layout)
+                    {
+                        if (converted.Length < samples) converted = new float[samples];
+                        SampleConvert.FromPcm(lease.Buffer, layout, lease.FrameCount, converted, channels);
+                        sink.OnAudio(this, converted.AsSpan(0, samples));
                     }
                     else
                     {
@@ -342,6 +373,132 @@ internal sealed class WasapiCaptureStream : ICaptureStream
             client?.Dispose();
             device?.Dispose();
             enumerator?.Dispose();
+        }
+    }
+
+    private const int AudclntEDeviceInUse = unchecked((int)0x8889000A);
+    private const int AudclntEExclusiveModeNotAllowed = unchecked((int)0x8889000E);
+    private const int AudclntEBufferSizeNotAligned = unchecked((int)0x88890019);
+
+    /// <summary>
+    /// Opens <paramref name="device"/> for this app alone at <paramref name="sampleRate"/>, in the
+    /// first layout its hardware takes: the recording's channel count first, then the other; 24-bit,
+    /// then 16-bit integers, then 32-bit float. Polled rather than event driven: an event-driven
+    /// exclusive buffer is a single device period (about 10 ms), which a busy moment overruns, while
+    /// a polled one can hold 200 ms, like the shared stream's.
+    /// </summary>
+    /// <returns>The client, started by the caller, and the layout it delivers; or no layout and why not.</returns>
+    private (AudioClient? Client, PcmLayout? Layout, string Refusal) OpenExclusive(MMDevice device, int sampleRate, int channels)
+    {
+        // Windows gives exclusive streams priority over shared ones by default: taking the device
+        // would cut off an app already recording from it (a call, say), so it isn't taken then.
+        if (InUseByAnotherApp(device)) return (null, null, $"{DeviceName} is in use by another app");
+        var layouts = (channels == 1 ? [1, 2] : new[] { 2, 1 })
+            .SelectMany(ch => new[] { new PcmLayout(ch, 24, false), new PcmLayout(ch, 16, false), new PcmLayout(ch, 32, true) });
+        var client = device.CreateAudioClient();
+        try
+        {
+            foreach (var layout in layouts)
+            {
+                foreach (var format in Formats(sampleRate, layout))
+                {
+                    if (!SupportsExclusively(client, format)) continue;
+                    try
+                    {
+                        InitializeExclusive(ref client, device, format, sampleRate, BufferHns);
+                    }
+                    catch (COMException e) when (e.HResult == AudclntEDeviceInUse)
+                    {
+                        client.Dispose();
+                        return (null, null, $"{DeviceName} is in use by another app");
+                    }
+                    var ready = client;
+                    client = null!;
+                    return (ready, layout, "");
+                }
+            }
+            client.Dispose();
+            return (null, null, $"{DeviceName}'s hardware doesn't run at {AudioFormatSpec.HzLabel(sampleRate)}");
+        }
+        catch (COMException e) when (e.HResult == AudclntEExclusiveModeNotAllowed)
+        {
+            client?.Dispose();
+            return (null, null, $"Windows doesn't allow apps exclusive use of {DeviceName} (Sound settings › the microphone's properties › Advanced)");
+        }
+        catch
+        {
+            client?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Whether another process has an active capture session on <paramref name="device"/>. False
+    /// when that can't be told: then exclusive use is asked for and Windows decides.
+    /// </summary>
+    private static bool InUseByAnotherApp(MMDevice device)
+    {
+        try
+        {
+            var sessions = device.AudioSessionManager.Sessions;
+            var self = (uint)Environment.ProcessId;
+            for (var i = 0; i < sessions.Count; i++)
+            {
+                using var session = sessions[i];
+                if (session.State == NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateActive && session.GetProcessID != self)
+                    return true;
+            }
+            return false;
+        }
+        catch (Exception e) when (e is COMException or InvalidCastException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The ways of writing <paramref name="layout"/> a driver may recognise: the plain format, then the extensible one.</summary>
+    private static IEnumerable<WaveFormat> Formats(int sampleRate, PcmLayout layout)
+    {
+        if (layout.IsFloat)
+        {
+            yield return WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, layout.Channels);
+            yield return new WaveFormatExtensible(sampleRate, 32, layout.Channels); // NAudio's 32-bit extensible is float
+            yield break;
+        }
+        yield return new WaveFormat(sampleRate, layout.ContainerBits, layout.Channels);
+        yield return new WaveFormatExtensible(sampleRate, layout.ContainerBits, layout.Channels);
+    }
+
+    private static bool SupportsExclusively(AudioClient client, WaveFormat format)
+    {
+        try
+        {
+            return client.IsFormatSupported(AudioClientShareMode.Exclusive, format);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Initialises <paramref name="client"/> exclusively. A driver that wants the buffer a whole number
+    /// of its periods says so with AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED and the size it would take; the
+    /// client can't be initialised twice, so a new one is made for the second try.
+    /// </summary>
+    private static void InitializeExclusive(ref AudioClient client, MMDevice device, WaveFormat format, int sampleRate, long bufferHns)
+    {
+        try
+        {
+            client.Initialize(AudioClientShareMode.Exclusive, AudioClientStreamFlags.NoPersist, bufferHns, 0, format, Guid.Empty);
+        }
+        catch (COMException e) when (e.HResult == AudclntEBufferSizeNotAligned)
+        {
+            var frames = client.BufferSize;
+            client.Dispose();
+            client = device.CreateAudioClient();
+            var aligned = (long)(10_000_000.0 * frames / sampleRate + 0.5);
+            client.Initialize(AudioClientShareMode.Exclusive, AudioClientStreamFlags.NoPersist, aligned, 0, format, Guid.Empty);
         }
     }
 

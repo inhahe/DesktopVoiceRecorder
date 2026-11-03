@@ -199,6 +199,9 @@ public sealed class Recorder : IDisposable
     /// <summary>The processing the open stream actually got (Raw falls back where unsupported).</summary>
     public CaptureMode? EffectiveMode => _stream?.EffectiveMode;
 
+    /// <summary>Why the open stream didn't get the mode asked for, when it says.</summary>
+    public string? ModeNote => _stream?.ModeNote;
+
     /// <summary>The processing asked for when the open stream was opened: the take's own mode while recording.</summary>
     public CaptureMode? RequestedMode => _stream is null ? null : State == RecorderState.Recording ? _takeMode : CaptureMode;
 

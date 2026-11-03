@@ -1,3 +1,4 @@
+using VoiceRecorder.Capture;
 using System.IO;
 using VoiceRecorder.App.Controls;
 using VoiceRecorder.App.Infrastructure;
@@ -245,6 +246,7 @@ public sealed class SetupViewModel : ViewModelBase
     /// </summary>
     public void OnSettingsChanged(AudioFormatSpec oldDefaults)
     {
+        RaiseAdvice(); // the processing mode decides whether the rate is captured as it is
         if (IsLocked)
         {
             _defaultsBeforeLock ??= oldDefaults;
@@ -277,7 +279,10 @@ public sealed class SetupViewModel : ViewModelBase
     /// <summary>The device a take started now would capture from.</summary>
     private InputOption? EffectiveInput => InputDevices.Effective(_inputs(), _selection());
 
-    private InputDevices.RateAdvice? Advice => InputDevices.RateAdviceFor(EffectiveInput, Spec.SampleRate, Picker.AcceptedRates);
+    /// <summary>Exclusive capture straight from the hardware at the recording's rate: nothing to warn about.</summary>
+    private bool Native => InputDevices.CapturedNatively(EffectiveInput, Spec.SampleRate, _settings.CaptureMode);
+
+    private InputDevices.RateAdvice? Advice => InputDevices.RateAdviceFor(EffectiveInput, Spec.SampleRate, Picker.AcceptedRates, Native);
 
     /// <summary>The red warning: upsampling, or a resample for no real saving. Null when there's nothing to say.</summary>
     public string? RateWarning
@@ -317,9 +322,16 @@ public sealed class SetupViewModel : ViewModelBase
         get
         {
             var device = EffectiveInput;
-            return InputDevices.DownsampleFrom(device, Spec.SampleRate) is { } from && device is not null
-                ? $"{device.Name} captures at {AudioFormatSpec.HzLabel(from)}; this will be resampled down to {AudioFormatSpec.HzLabel(Spec.SampleRate)}."
-                : null;
+            if (device is null) return null;
+            if (Native) return $"Captured straight from {device.Name}'s hardware at {AudioFormatSpec.HzLabel(Spec.SampleRate)}, with no other app using it.";
+            var rate = AudioFormatSpec.HzLabel(Spec.SampleRate);
+            // During a take, the window's processing note says how it is actually being captured.
+            var shared = !IsLocked && _settings.CaptureMode == CaptureMode.Exclusive && device.NativeRates.Count > 0
+                ? $"{device.Name}'s hardware doesn't run at {rate}, so this recording will be shared, not exclusive. "
+                : "";
+            return InputDevices.DownsampleFrom(device, Spec.SampleRate) is { } from
+                ? $"{shared}{device.Name} captures at {AudioFormatSpec.HzLabel(from)}; this will be resampled down to {rate}."
+                : shared.Length > 0 ? shared.TrimEnd() : null;
         }
     }
 
@@ -387,6 +399,7 @@ public sealed class SetupViewModel : ViewModelBase
         _lockedFileName = fileName;
         IsLocked = true;
         RaiseNameDerived();
+        RaiseAdvice(); // the rate note says less during a take
         RelayCommand.Refresh();
     }
 
@@ -395,6 +408,7 @@ public sealed class SetupViewModel : ViewModelBase
     {
         _lockedFileName = null;
         IsLocked = false;
+        RaiseAdvice();
         if (_defaultsBeforeLock is { } old)
         {
             _defaultsBeforeLock = null;

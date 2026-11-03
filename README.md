@@ -65,8 +65,14 @@ for a desktop rather than a phone.
   turning Monitor off and on again retries.
 - **Microphone processing:** **Settings → Microphone processing** chooses **Standard** (what the
   driver normally does), **Voice processing** (echo cancellation, noise suppression and level
-  control, where your driver or Windows provides them) or **Raw** (bypassing Windows' and the
-  driver's effects). A device with no raw mode uses Standard, and the window says so.
+  control, where your driver or Windows provides them), **Raw** (bypassing Windows' and the
+  driver's effects) or **Exclusive** (the microphone for this app alone, recording at the
+  recording's own rate straight from the hardware when it runs at that rate: a 32 kHz take from a
+  microphone Windows runs at 48 kHz is captured at 32 kHz rather than converted, and the panel
+  says so). In Exclusive, Windows' microphone level doesn't apply (use the gain slider), and other
+  apps can't use the microphone while you record or monitor; if one already is (a call, say), or
+  the hardware doesn't run at the rate, the recording is shared as in Standard and the window says
+  why. A device with no raw mode uses Standard, and the window says so too.
 - **An error doesn't cost the whole recording:** if capture or writing fails partway, the recording
   stops at once and everything recorded up to that point is saved, and the app tells you so. The
   same happens when Windows shuts down or logs off mid-recording, or the drive is almost full (the

@@ -23,14 +23,26 @@ those files at half their sample rate without the high band (HE-AAC v2 as mono):
 Windows 11 by encoding each type and reading it back. So M4A offers AAC-LC only. For small speech
 files, Opus at 16–24 kbps is better anyway.
 
-## Rates above the device's own are upsampled, not captured
+## Rates above the device's own are upsampled, not captured, unless Exclusive
 
 Shared-mode capture runs at the device's Default Format (Sound settings). Asking for 96 kHz from a
 device running at 48 kHz gives a 96 kHz file with nothing above 24 kHz in it; the panel warns
 about exactly this, and, when the hardware itself supports the rate, says to raise the device's
-format in Sound settings. The app doesn't open devices in exclusive mode, which could capture at
-the hardware's rate directly but would lock every other app out of the microphone for the length
-of the recording.
+format in Sound settings or to use Exclusive, which captures at the hardware's rate directly.
+
+Exclusive has its own limits:
+
+- It tries 24-bit and 16-bit integers and 32-bit float. A device whose hardware takes only 24 bits
+  in a 32-bit container, or only other layouts, is recorded shared, the window saying its hardware
+  doesn't run at the rate.
+- It takes the microphone only when no other app is capturing from it (checked through the
+  device's audio sessions), since Windows by default lets an exclusive stream cut off shared ones:
+  measured, a shared recording in another instance of this app paused with "being used
+  exclusively by another app" and stayed paused. An app that opens the microphone *after* an
+  exclusive take started can't, until it ends.
+- Windows' microphone level doesn't apply: on the test webcam a take came out about 11 dB louder
+  than in shared mode, the level in Sound settings being applied by Windows' engine.
+- Only the webcam microphone has been tried (16, 24, 32 and 48 kHz natively, 16-bit mono).
 
 ## Processing modes depend on the driver
 

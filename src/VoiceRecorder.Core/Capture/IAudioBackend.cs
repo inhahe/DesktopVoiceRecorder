@@ -18,9 +18,11 @@ public interface IAudioBackend : IDisposable
     event Action? InputsChanged;
 
     /// <summary>
-    /// Opens a shared-mode capture stream on device <paramref name="deviceId"/>, delivering audio
-    /// at exactly <paramref name="sampleRate"/> and <paramref name="channels"/> (Windows converts
-    /// from the device's own format). Delivery starts at once, on a thread of the stream's own.
+    /// Opens a capture stream on device <paramref name="deviceId"/>, delivering audio at exactly
+    /// <paramref name="sampleRate"/> and <paramref name="channels"/>: shared, with Windows converting
+    /// from the device's own format, or, for <see cref="CaptureMode.Exclusive"/>, the device's alone
+    /// at that rate where its hardware runs at it (shared otherwise, the stream saying why). Delivery
+    /// starts at once, on a thread of the stream's own.
     /// </summary>
     /// <exception cref="MicrophoneAccessDeniedException">Windows' privacy settings block the microphone.</exception>
     /// <exception cref="CaptureDeviceLostException">The device is gone, or went while opening.</exception>
@@ -47,8 +49,14 @@ public interface ICaptureStream : IDisposable
 
     string DeviceName { get; }
 
-    /// <summary>The processing the stream actually got (Raw falls back to Standard where unsupported).</summary>
+    /// <summary>
+    /// The processing the stream actually got: Raw falls back to Standard where unsupported, and
+    /// Exclusive where it can't be had (see <see cref="ModeNote"/>).
+    /// </summary>
     CaptureMode EffectiveMode { get; }
+
+    /// <summary>Why Exclusive was asked for and not had (the rate, the device in use, a policy), or null.</summary>
+    string? ModeNote { get; }
 }
 
 /// <summary>Windows' microphone privacy setting denies this app access.</summary>

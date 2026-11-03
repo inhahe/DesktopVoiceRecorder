@@ -41,6 +41,9 @@ internal sealed class FakeBackend : IAudioBackend
         InputsChanged?.Invoke();
     }
 
+    /// <summary>When set, an Exclusive open is refused for this reason and the stream is shared.</summary>
+    public string? ExclusiveRefusal { get; set; }
+
     public ICaptureStream Open(string deviceId, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink)
     {
         OpenAttempts++;
@@ -50,7 +53,9 @@ internal sealed class FakeBackend : IAudioBackend
             throw e;
         }
         var option = _inputs.FirstOrDefault(o => o.Id == deviceId) ?? throw new CaptureDeviceLostException($"{deviceId} isn't connected.");
-        var stream = new FakeStream(option, channels, mode, sink);
+        var stream = mode == CaptureMode.Exclusive && ExclusiveRefusal is { } refusal
+            ? new FakeStream(option, channels, CaptureMode.Standard, sink) { ModeNote = refusal }
+            : new FakeStream(option, channels, mode, sink);
         Opened.Add(stream);
         return stream;
     }
@@ -65,6 +70,8 @@ internal sealed class FakeStream(InputOption device, int channels, CaptureMode m
     public string DeviceName => device.Name;
 
     public CaptureMode EffectiveMode => mode;
+
+    public string? ModeNote { get; init; }
 
     public bool Disposed { get; private set; }
 
@@ -590,6 +597,18 @@ public class RecorderTests : IDisposable
         Assert.True(changes > 0);
         Assert.Equal(RecorderState.Idle, _recorder.State);
         Assert.False(_recorder.IsPaused);
+    }
+
+    /// <summary>Exclusive that can't be had (the device in use, say) records shared, and says why.</summary>
+    [Fact]
+    public void Exclusive_refused_records_shared_and_says_why()
+    {
+        _backend.ExclusiveRefusal = "Microphone (USB Audio CODEC) is in use by another app";
+        _recorder.CaptureMode = CaptureMode.Exclusive;
+        Start(InputSelection.Of(Mic));
+        Assert.Equal(CaptureMode.Standard, _recorder.EffectiveMode);
+        Assert.Equal(CaptureMode.Exclusive, _recorder.RequestedMode);
+        Assert.Contains("in use by another app", _recorder.ModeNote);
     }
 
     /// <summary>

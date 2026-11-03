@@ -215,6 +215,20 @@ noticing.
   becomes `MicrophoneAccessDeniedException`; anything else ends the take as a capture failure.
 - **Silent packets** (`AUDCLNT_BUFFERFLAGS_SILENT`) are delivered as zeros: their buffer contents
   are undefined.
+- **Exclusive** (`CaptureMode.Exclusive`) opens the device for this app alone at the recording's
+  rate (`OpenExclusive`), trying the recording's channel count and then the other, in 24-bit,
+  16-bit and 32-bit float layouts (plain and extensible formats both, since drivers recognise one
+  or the other). It is polled every 10 ms rather than event driven: an event-driven exclusive
+  buffer is a single device period (about 10 ms), which a busy moment overruns, while a polled one
+  holds 200 ms like the shared stream's. A buffer the driver wants aligned to its period is sized
+  again from what it reports, on a new client. The device's integer samples are converted, and its
+  channels mapped to the recording's, on the capture thread (`SampleConvert.FromPcm`), so the
+  engine gets the same float stream as from shared mode. It isn't taken when another process has
+  an active capture session on the device (Windows gives exclusive streams priority and would cut
+  that one off), nor when the hardware doesn't run at the rate or Windows refuses exclusive use;
+  then the stream opens shared, `EffectiveMode` is Standard and `ModeNote` says why, which the
+  window shows. The panel's rate advice knows a rate captured natively (`CapturedNatively`): no
+  upsampling or resampling warning for it.
 
 ## Input device selection
 
@@ -533,6 +547,7 @@ once the window has a handle and again after Settings.
 | `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
 | `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing. |
+| `ExclusiveCaptureTests` | Integer and float samples read with their sign and their channels mapped, the mode stored by name, which rates are captured as they are, and the panel's notes (native, falling back, and left to the window during a take); with `RecorderTests`, an exclusive open refused recording shared and saying why. |
 | `KeyboardLayoutsTests` | Ctrl+Alt typing a character with AltGr (German, loaded for the test and unloaded after when the machine hasn't it) and the default shortcuts typing nothing; nothing typed without Ctrl and Alt together. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |
 | `TrayIconTests` | The icon's pixels: straight alpha, the badge in its corner per state, the rest untouched. |

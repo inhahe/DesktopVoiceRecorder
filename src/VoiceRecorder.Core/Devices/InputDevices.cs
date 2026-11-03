@@ -1,3 +1,5 @@
+using VoiceRecorder.Capture;
+
 namespace VoiceRecorder.Devices;
 
 /// <summary>How a capture device is attached, for labelling and for the device list's detail line.</summary>
@@ -200,14 +202,23 @@ public static class InputDevices
     /// <param name="option">The device the recording will use (see <see cref="Effective"/>).</param>
     /// <param name="requested">The rate the recording asks for.</param>
     /// <param name="offered">Rates the chosen format can encode, so the fix is always selectable.</param>
-    public static RateAdvice? RateAdviceFor(InputOption? option, int requested, IReadOnlyList<int> offered)
+    /// <param name="native">The rate will be captured from the hardware as it is (<see cref="CapturedNatively"/>): nothing is converted, so nothing is warned about.</param>
+    public static RateAdvice? RateAdviceFor(InputOption? option, int requested, IReadOnlyList<int> offered, bool native = false)
     {
-        if (option is null || option.MixRate <= 0 || requested == option.MixRate) return null;
+        if (native || option is null || option.MixRate <= 0 || requested == option.MixRate) return null;
         if (requested < option.MixRate && requested < option.MixRate * CloseBelowFraction) return null;
         int? suggested = offered.Contains(option.MixRate) ? option.MixRate : null;
         var hardware = requested > option.MixRate && option.NativeRates.Contains(requested);
         return new RateAdvice(option.MixRate, suggested, hardware);
     }
+
+    /// <summary>
+    /// Whether a recording at <paramref name="requested"/> Hz in <paramref name="mode"/> will be
+    /// captured from the hardware at that rate, with no conversion: Exclusive on a device whose
+    /// hardware runs at the rate (as probed; an unprobed device's rates are unknown, so false).
+    /// </summary>
+    public static bool CapturedNatively(InputOption? option, int requested, CaptureMode mode) =>
+        mode == CaptureMode.Exclusive && option is not null && option.NativeRates.Contains(requested);
 
     /// <summary>
     /// True when a stereo recording is asked of a microphone whose hardware is mono: the file
@@ -222,9 +233,9 @@ public static class InputDevices
     /// about). Null otherwise. Mutually exclusive with <see cref="RateAdviceFor"/> by construction:
     /// this answers exactly the "well below" case that one returns null for.
     /// </summary>
-    public static int? DownsampleFrom(InputOption? option, int requested)
+    public static int? DownsampleFrom(InputOption? option, int requested, bool native = false)
     {
-        if (option is null || option.MixRate <= 0) return null;
+        if (native || option is null || option.MixRate <= 0) return null;
         return requested < option.MixRate * CloseBelowFraction ? option.MixRate : null;
     }
 }
