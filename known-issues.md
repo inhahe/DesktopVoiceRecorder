@@ -16,19 +16,17 @@ reads plain MP4 wouldn't, and none such was at hand to try. The log names the fi
 
 A cut-off fragmented file shows its length in the list (read from its fragments).
 
-## A WMA cut off by a crash loses a few seconds, and other players can't seek in it
+## A WMA cut off by a crash loses a few seconds
 
 Media Foundation's WMA writer holds the audio back as well: a 6 s take released without being
 finished left 2.5 to 3.8 s on disk (measured at 16 to 48 kHz), and a take shorter than about 2.5 s
 left nothing. What is there is whole packets, which play. The header still holds what was written
 at the start: no length, and the broadcast flag, so Media Foundation reports the file as 0 long
 and can't seek in it. The app reads its length from the last packet (`AsfPackets`) and plays it
-through a corrected header in memory, so the list, the player and seeking all work; the file on
-disk is left as it is, so other players see it as 0:00, and those built on Media Foundation can't
-seek in it. Writing the corrected header back to the file would fix it for them too: the fields
-are fixed-size, so it is a patch in place of the bytes `AsfPackets.OpenRepaired` already
-computes. It isn't done because it changes a file the user didn't ask to change; a "Repair"
-command on such a file (or a prompt when one is listed) would be the way to offer it.
+through a corrected header in memory, so the list, the player and seeking all work. Left as it
+is, the file shows as 0:00 in other players, and those built on Media Foundation can't seek in
+it; the list marks it, and **Repair** writes it whole (see design.md, *Repairing an unfinished
+recording*).
 
 ## HE-AAC isn't offered
 

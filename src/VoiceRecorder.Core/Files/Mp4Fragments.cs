@@ -13,6 +13,30 @@ internal static class Mp4Fragments
     /// The audio in the whole fragments of the first track of <paramref name="path"/> (a fragment
     /// counts once its samples, the mdat after it, are all on disk); null if it has none.
     /// </summary>
+    /// <summary>Whether <paramref name="path"/> is an MP4 in fragments (it has a top-level moof): plain-MP4-only players can't read it.</summary>
+    public static bool IsFragmented(string path)
+    {
+        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 12);
+        Span<byte> header = stackalloc byte[16];
+        long offset = 0;
+        while (offset + 8 <= f.Length)
+        {
+            f.Position = offset;
+            f.ReadExactly(header[..8]);
+            long size = BinaryPrimitives.ReadUInt32BigEndian(header);
+            if (Encoding.ASCII.GetString(header.Slice(4, 4)) == "moof") return true;
+            if (size == 1)
+            {
+                if (offset + 16 > f.Length) return false;
+                f.ReadExactly(header[8..16]);
+                size = (long)BinaryPrimitives.ReadUInt64BigEndian(header[8..]);
+            }
+            if (size < 8) return false; // 0 runs to the end of the file; anything else is damage
+            offset += size;
+        }
+        return false;
+    }
+
     public static TimeSpan? Duration(string path)
     {
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);

@@ -306,6 +306,32 @@ public class PlayerViewModelTests : IDisposable
         });
     }
 
+    /// <summary>
+    /// Repair writes the whole copy beside the recording, sends the original to the Recycle Bin (a
+    /// folder of the test's own here), and puts the copy in its place.
+    /// </summary>
+    [Fact]
+    public void Repairing_puts_a_whole_copy_in_place_and_the_original_in_the_bin()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            var path = TestAudio.UnfinishedWav(_dir.File("Take.wav"), 16000, 2.0);
+            var bin = Directory.CreateDirectory(_dir.File("bin")).FullName;
+            using var list = new RecordingsViewModel(dispatcher, Opener(p => new FakePlayback(p)),
+                recycle: (p, _) => File.Move(p, System.IO.Path.Combine(bin, System.IO.Path.GetFileName(p))));
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Unfinished);
+            await list.PlayAsync(list.Items[0]);
+
+            Assert.Null(await list.RepairAsync(list.Items[0], IntPtr.Zero));
+            Assert.Null(list.Player.Path); // let go of before the file was replaced
+            Assert.True(File.Exists(System.IO.Path.Combine(bin, "Take.wav")));
+            Assert.False(Files.RecordingInfo.Inspect(path).Unfinished);
+            Assert.False(File.Exists(path + ".repairing"));
+            await TestUi.Until(() => list.Items.Count == 1 && !list.Items[0].Unfinished);
+        });
+    }
+
     /// <summary>A recording that is playing can be renamed, and plays on under its new name.</summary>
     [Fact]
     public void Renaming_the_recording_that_is_playing_keeps_it_playing()

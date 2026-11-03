@@ -362,6 +362,32 @@ public partial class MainWindow : Window, IMainView
         if (await _vm.Recordings.RenameAsync(r, prompt.Value) is { } problem) ShowError("Couldn't rename", problem);
     }
 
+    private void OnRecordingsMenuOpening(object sender, ContextMenuEventArgs e) =>
+        RepairMenuItem.IsEnabled = CurrentRecording is { Unfinished: true, IsRecording: false };
+
+    private void OnRepairRecording(object sender, RoutedEventArgs e) => RepairRecording();
+
+    private async void RepairRecording()
+    {
+        if (CurrentRecording is not { Unfinished: true, IsRecording: false } r) return;
+        if (MessageBox.Show(this,
+                $"{r.Name} was cut off mid-recording, or finished in a hurry. This app plays it, but other players may not, or not all of it.\n\n" +
+                "Repair it? A complete copy takes its place, and the original goes to the Recycle Bin.",
+                "Repair", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.OK) != MessageBoxResult.OK) return;
+        RecordingsGrid.IsEnabled = false;
+        string? problem;
+        try
+        {
+            problem = await _vm.Recordings.RepairAsync(r, new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        }
+        finally
+        {
+            RecordingsGrid.IsEnabled = true;
+        }
+        if (problem is not null) ShowError("Couldn't repair", problem);
+        else _vm.SetStatus($"Repaired {r.Name}. The original is in the Recycle Bin.", file: r.Path);
+    }
+
     private void OnDeleteRecording(object sender, RoutedEventArgs e) => DeleteRecordings();
 
     private async void DeleteRecordings()

@@ -452,6 +452,7 @@
                               BorderThickness="0" Background="Transparent" Margin="8,0,8,8"
                               MouseDoubleClick="OnRecordingDoubleClick" PreviewKeyDown="OnRecordingsKeyDown"
                               PreviewMouseLeftButtonDown="OnGridMouseDown" PreviewMouseMove="OnGridMouseMove"
+                              ContextMenuOpening="OnRecordingsMenuOpening"
                               AutomationProperties.Name="Recordings">
                         <DataGrid.Resources>
                             <!-- Every column's text centred in the row, as the Name column's template centres it. -->
@@ -480,6 +481,12 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
+                                            <!-- Cut off mid-take, or finished in a hurry: Repair (right-click) makes it whole. -->
+                                            <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="{StaticResource Icons}" FontSize="12" Margin="0,0,6,0"
+                                                       VerticalAlignment="Center" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                       Visibility="{Binding Unfinished, Converter={StaticResource BoolToVis}}"
+                                                       AutomationProperties.Name="Unfinished"
+                                                       ToolTip="Cut off mid-recording, or finished in a hurry. This app plays it, but other players may not, or not all of it. Right-click and choose Repair to make it whole." />
                                             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
@@ -508,6 +515,8 @@
                                 <MenuItem Header="_Copy path" Click="OnCopyPath" />
                                 <Separator />
                                 <MenuItem Header="_Rename…" InputGestureText="F2" Click="OnRenameRecording" />
+                                <MenuItem x:Name="RepairMenuItem" Header="Re_pair…" Click="OnRepairRecording"
+                                          ToolTip="Make a recording cut off mid-take whole, so every player reads it. The original goes to the Recycle Bin." />
                                 <MenuItem Header="_Delete" InputGestureText="Del" Click="OnDeleteRecording" />
                             </ContextMenu>
                         </DataGrid.ContextMenu>

@@ -12,7 +12,9 @@ namespace VoiceRecorder.Files;
 /// <param name="FormatChunk">The fmt chunk's body: a WAVEFORMATEX, possibly extensible.</param>
 /// <param name="DataOffset">Where the first sample starts, from the start of the file.</param>
 /// <param name="DataLength">The bytes of samples there really are.</param>
-internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataLength)
+/// <param name="IsRf64">The file is RF64, its sizes in a ds64 chunk.</param>
+/// <param name="SizesRight">The header's data size is filled in and within the file: other players read it as it is.</param>
+internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataLength, bool IsRf64 = false, bool SizesRight = true)
 {
     /// <summary>Bytes per second of audio, from the fmt chunk.</summary>
     public int ByteRate => BinaryPrimitives.ReadInt32LittleEndian(FormatChunk.AsSpan(8));
@@ -23,7 +25,8 @@ internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataL
         Span<byte> head = stackalloc byte[12];
         f.Position = 0;
         if (f.ReadAtLeast(head, 12, throwOnEndOfStream: false) < 12) return null;
-        if (Encoding.ASCII.GetString(head[..4]) is not ("RIFF" or "RF64") || Encoding.ASCII.GetString(head[8..12]) != "WAVE")
+        var kind = Encoding.ASCII.GetString(head[..4]);
+        if (kind is not ("RIFF" or "RF64") || Encoding.ASCII.GetString(head[8..12]) != "WAVE")
             return null;
 
         long? ds64Data = null;
@@ -50,7 +53,8 @@ internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataL
                 if (format is null || BinaryPrimitives.ReadInt32LittleEndian(format.AsSpan(8)) <= 0) return null;
                 var onDisk = Math.Max(0, f.Length - payload);
                 long claimed = size == uint.MaxValue ? ds64Data ?? onDisk : size;
-                return new WavLayout(format, payload, Math.Min(claimed, onDisk));
+                var right = size == uint.MaxValue ? ds64Data is { } d && d <= onDisk : size <= onDisk;
+                return new WavLayout(format, payload, Math.Min(claimed, onDisk), kind == "RF64", right);
             }
             f.Position = payload + size + (size & 1);
         }

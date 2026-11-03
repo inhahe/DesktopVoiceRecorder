@@ -16,6 +16,54 @@ internal static class TestAudio
         return f.Length;
     }
 
+    /// <summary>
+    /// A 6 s WMA take cut off mid-way: encoded, then released unfinished once its writer has put a
+    /// second's worth on disk. The writer works from a thread of its own, behind the encoding, and
+    /// under load a release straight after encoding finds nothing written yet (a file Media
+    /// Foundation can't open at all), which no recording would leave.
+    /// </summary>
+    public static string CutOffWma(TempDir dir, Formats.AudioFormatSpec spec)
+    {
+        var path = dir.File("cut.wma");
+        var enc = Encoders.Takes.Create(spec, path);
+        enc.Start();
+        var frames = spec.SampleRate * 6;
+        for (var done = 0; done < frames; done += 4800)
+            enc.Encode(Sine(Math.Min(4800, frames - done), spec.Channels, spec.SampleRate, 440, startFrame: done));
+        var promised = 2048 + spec.BitrateKbps * 1000 / 8; // the header, and a second of audio
+        var deadline = Environment.TickCount64 + 10000;
+        while (LengthOnDisk(path) < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
+        enc.Dispose();
+        return path;
+    }
+
+    /// <summary>
+    /// A 16-bit mono WAV whose two sizes were never filled in (0xFFFFFFFF, as the Android app leaves a
+    /// take it was killed in), <paramref name="seconds"/> of tone, plus a frame's odd byte cut short.
+    /// </summary>
+    public static string UnfinishedWav(string path, int rate, double seconds)
+    {
+        var frames = (int)(rate * seconds);
+        var bytes = new byte[44 + frames * 2 + 1];
+        "RIFF"u8.CopyTo(bytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), uint.MaxValue);
+        "WAVEfmt "u8.CopyTo(bytes.AsSpan(8));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16), 16);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(20), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(22), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(24), (uint)rate);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(28), (uint)rate * 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(32), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(34), 16);
+        "data"u8.CopyTo(bytes.AsSpan(36));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(40), uint.MaxValue);
+        var tone = Sine(frames, 1, rate, 440);
+        for (var i = 0; i < frames; i++)
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(44 + 2 * i), (short)(tone[i] * 32767));
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
     public static float[] Sine(int frames, int channels, int sampleRate, double hz, float amplitude = 0.5f, long startFrame = 0)
     {
         var data = new float[frames * channels];

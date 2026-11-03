@@ -15,25 +15,57 @@ public static class RecordingInfo
     /// directly; anything else is asked of Media Foundation, and an MP4 or WMA it gives no length
     /// (one cut off mid-recording) is measured from its data (<see cref="FromData"/>).
     /// </summary>
-    public static TimeSpan? Duration(string path)
+    public static TimeSpan? Duration(string path) => Inspect(path).Duration;
+
+    /// <summary>
+    /// What the recordings list shows of a recording: its length (null when it can't be told), and
+    /// whether it was left unfinished: cut off mid-take, or finished in a hurry. This app plays such
+    /// a file, but other players may not, or not all of it; <see cref="RecordingRepair"/> makes it whole.
+    /// </summary>
+    public readonly record struct Inspection(TimeSpan? Duration, bool Unfinished);
+
+    /// <summary>
+    /// The length of the audio in <paramref name="path"/> (see <see cref="Duration"/>), and whether
+    /// it is unfinished: a WAV whose sizes were never filled in, an M4A in fragments, a WMA whose
+    /// header has no length. Any file can sit in the folder, damaged or not: a file that can't be
+    /// read is of unknown length, not an error.
+    /// </summary>
+    public static Inspection Inspect(string path)
     {
         try
         {
-            var ext = Path.GetExtension(path).ToLowerInvariant();
-            return ext switch
+            switch (Path.GetExtension(path).ToLowerInvariant())
             {
-                ".wav" => WavDuration(path),
-                ".opus" or ".ogg" => OggOpusDuration(path) ?? MediaFoundationDuration(path),
+                case ".wav":
+                {
+                    using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    return WavLayout.Read(f) is { } wav
+                        ? new(TimeSpan.FromSeconds((double)wav.DataLength / wav.ByteRate), !wav.SizesRight && !wav.IsRf64)
+                        : new(null, false);
+                }
+                case ".opus" or ".ogg":
+                    return new(OggOpusDuration(path) ?? MediaFoundationDuration(path), false);
                 // Media Foundation's 0 for these means "doesn't know" (a take cut off mid-way): the
                 // data says, or the length is unknown, never 0.
-                ".m4a" or ".mp4" or ".wma" => MediaFoundationDuration(path) is var d && d > TimeSpan.Zero ? d : FromData(path),
-                _ => MediaFoundationDuration(path),
-            };
+                case ".m4a" or ".mp4":
+                {
+                    var d = MediaFoundationDuration(path);
+                    return new(d > TimeSpan.Zero ? d : Mp4Fragments.Duration(path), Mp4Fragments.IsFragmented(path));
+                }
+                case ".wma":
+                {
+                    var d = MediaFoundationDuration(path);
+                    if (d > TimeSpan.Zero) return new(d, false);
+                    var measured = AsfPackets.Duration(path);
+                    return new(measured, measured is not null);
+                }
+                default:
+                    return new(MediaFoundationDuration(path), false);
+            }
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            // Any file can sit in the folder, damaged or not; its length just isn't known.
-            return null;
+            return new(null, false);
         }
     }
 

@@ -99,6 +99,19 @@ public sealed class RecordingItem : ViewModelBase
     public void TakeLengthFrom(RecordingItem other)
     {
         if (other._durationKnown) Duration = other.Duration;
+        Unfinished = other.Unfinished;
+    }
+
+    private bool _unfinished;
+
+    /// <summary>
+    /// Cut off mid-take, or finished in a hurry (<see cref="RecordingInfo.Inspection.Unfinished"/>):
+    /// this app plays it, other players may not, and Repair makes it whole.
+    /// </summary>
+    public bool Unfinished
+    {
+        get => _unfinished;
+        set => Set(ref _unfinished, value);
     }
 
     /// <summary>Marks the row as the player's (or not), and whether it is playing.</summary>
@@ -117,7 +130,8 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
 {
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _debounce;
-    private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, TimeSpan? Duration)> _durations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, RecordingInfo.Inspection Inspection)> _durations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Action<string, IntPtr> _recycle;
     private FileSystemWatcher? _watcher;
     private string _folder = "";
     private string _filter = "";
@@ -127,9 +141,11 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private string? _error;
 
     /// <param name="openPlayback">Opens a recording for the player; the real one unless a test gives another.</param>
-    public RecordingsViewModel(Dispatcher dispatcher, Func<string, Task<IPlayback>>? openPlayback = null)
+    /// <param name="recycle">Sends a file to the Recycle Bin (owned by the window given); a test's own, to keep out of the real one.</param>
+    public RecordingsViewModel(Dispatcher dispatcher, Func<string, Task<IPlayback>>? openPlayback = null, Action<string, IntPtr>? recycle = null)
     {
         _dispatcher = dispatcher;
+        _recycle = recycle ?? RecycleBin.Send;
         Player = new PlayerViewModel(dispatcher, openPlayback);
         Player.PropertyChanged += (_, e) =>
         {
@@ -312,12 +328,13 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     {
         foreach (var file in files)
         {
-            if (!file.Name.EndsWith(".m4a.remux", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!file.Name.EndsWith(".m4a.remux", StringComparison.OrdinalIgnoreCase)
+                && !file.Name.EndsWith(RepairSuffix, StringComparison.OrdinalIgnoreCase)) continue;
             if (DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromMinutes(10)) continue;
             try
             {
                 file.Delete();
-                AppLog.Info($"Removed {file.FullName}, left by an M4A rewrite that never finished");
+                AppLog.Info($"Removed {file.FullName}, left by a rewrite or a repair that never finished");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -382,7 +399,10 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             }
             var item = new RecordingItem(f) { IsRecording = string.Equals(f.FullName, _recordingPath, StringComparison.OrdinalIgnoreCase) };
             if (_durations.TryGetValue(f.FullName, out var cached) && cached.Size == f.Length && cached.Modified == f.LastWriteTime)
-                item.Duration = cached.Duration;
+            {
+                item.Duration = cached.Inspection.Duration;
+                item.Unfinished = cached.Inspection.Unfinished;
+            }
             else if (!item.IsRecording)
                 toProbe.Add(item);
             Items.Add(item);
@@ -411,19 +431,20 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         foreach (var item in items)
         {
             var path = item.Path;
-            TimeSpan? duration;
+            RecordingInfo.Inspection found;
             try
             {
-                duration = await Task.Run(() => RecordingInfo.Duration(path));
+                found = await Task.Run(() => RecordingInfo.Inspect(path));
             }
             catch (Exception e)
             {
                 // One unreadable file mustn't leave the rest of the batch unmeasured.
                 AppLog.Error($"Couldn't read the length of {path}", e);
-                duration = null;
+                found = new RecordingInfo.Inspection(null, false);
             }
-            _durations[path] = (item.Size, item.Modified, duration);
-            item.Duration = duration;
+            _durations[path] = (item.Size, item.Modified, found);
+            item.Duration = found.Duration;
+            item.Unfinished = found.Unfinished;
         }
     }
 
@@ -507,7 +528,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             {
                 try
                 {
-                    RecycleBin.Send(path, owner);
+                    _recycle(path, owner);
                     AppLog.Info($"Deleted {path} (Recycle Bin)");
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -519,6 +540,82 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         });
         Refresh();
         return problem;
+    }
+
+    /// <summary>What a recording's repaired copy is called until it takes the recording's place.</summary>
+    private const string RepairSuffix = ".repairing";
+
+    /// <summary>
+    /// Makes an unfinished recording whole (<see cref="RecordingRepair"/>): the copy is written and
+    /// checked beside it, the original goes to the Recycle Bin, and the copy takes its name. So
+    /// nothing is lost if anything goes wrong, and the original can be restored.
+    /// </summary>
+    /// <param name="owner">The window that owns any question Windows asks about the Recycle Bin.</param>
+    /// <returns>Why it couldn't, or null.</returns>
+    public async Task<string?> RepairAsync(RecordingItem item, IntPtr owner)
+    {
+        var path = item.Path;
+        if (item.IsRecording) return "That recording is still being made.";
+        var copy = path + RepairSuffix;
+        _deleting.Add(path); // not to be opened by the player while it is replaced
+        try
+        {
+            await Player.ReleaseAsync(path);
+            var problem = await Task.Run(() => RecordingRepair.WriteRepaired(path, copy));
+            if (problem is null)
+            {
+                problem = await StaThread.Run(() =>
+                {
+                    try
+                    {
+                        _recycle(path, owner);
+                        return (string?)null;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        return e.Message;
+                    }
+                });
+            }
+            if (problem is not null)
+            {
+                await Task.Run(() => TryDelete(copy));
+                return problem;
+            }
+            var moved = await Task.Run(() =>
+            {
+                try
+                {
+                    File.Move(copy, path);
+                    return (string?)null;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return e.Message;
+                }
+            });
+            if (moved is not null)
+                return $"The original is in the Recycle Bin, and the repaired copy is {System.IO.Path.GetFileName(copy)} beside it: {moved}";
+            AppLog.Info($"Repaired {path} (the original is in the Recycle Bin)");
+            return null;
+        }
+        finally
+        {
+            _deleting.Remove(path);
+            Refresh();
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Removed at a later listing, once it is ten minutes old.
+        }
     }
 
     public void Dispose()

@@ -85,9 +85,14 @@ for a desktop rather than a phone.
   cut off by a crash or a power cut still opens, missing at most the last second. An M4A recording
   is written in fragments while it records (and made an ordinary M4A when it ends), so one cut off
   by a crash still plays, missing at most the last two or three seconds. A WMA recording cut off by
-  a crash plays up to its last whole packet, a few seconds short of the end; the app shows its
-  length and seeks in it, though other players may show it as 0:00. WAV files past 4 GB become
-  RF64 automatically.
+  a crash plays up to its last whole packet, a few seconds short of the end. WAV files past 4 GB
+  become RF64 automatically.
+- **Repair:** a recording cut off mid-take, or finished in a hurry (Windows shutting down during
+  the take), plays in this app as it is, but other players may show no length, refuse to seek,
+  or not play it at all. The list marks one with a warning sign; right-click it and choose
+  **Repair…** to make it whole: a WMA gets its header finished, an M4A left in fragments becomes an
+  ordinary M4A, a WAV gets its sizes filled in. A complete copy takes the recording's place, and the
+  original goes to the Recycle Bin, so nothing is lost.
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
   kept up to date as files appear. Right-click to open one in another app, show it in Explorer,
   copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that can't go to the

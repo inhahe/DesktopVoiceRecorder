@@ -394,27 +394,6 @@ public class RecordingInfoTests
     }
 
     /// <summary>
-    /// A 6 s WMA take cut off mid-way: encoded, then released unfinished once its writer has put a
-    /// second's worth on disk. The writer works from a thread of its own, behind the encoding, and
-    /// under load a release straight after encoding finds nothing written yet (a file Media
-    /// Foundation can't open at all), which no recording would leave.
-    /// </summary>
-    private static string CutOffWma(TestAudio.TempDir dir, AudioFormatSpec spec)
-    {
-        var path = dir.File("cut.wma");
-        var enc = Takes.Create(spec, path);
-        enc.Start();
-        var frames = spec.SampleRate * 6;
-        for (var done = 0; done < frames; done += 4800)
-            enc.Encode(TestAudio.Sine(Math.Min(4800, frames - done), spec.Channels, spec.SampleRate, 440, startFrame: done));
-        var promised = 2048 + spec.BitrateKbps * 1000 / 8; // the header, and a second of audio
-        var deadline = Environment.TickCount64 + 10000;
-        while (TestAudio.LengthOnDisk(path) < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
-        enc.Dispose();
-        return path;
-    }
-
-    /// <summary>
     /// A WMA whose take was cut off keeps the header written at the start, which gives no length,
     /// and Media Foundation calls it 0 long; its packets say how long it plays.
     /// </summary>
@@ -425,7 +404,7 @@ public class RecordingInfoTests
     {
         using var dir = new TestAudio.TempDir();
         var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, rate, channels, kbps));
-        var path = CutOffWma(dir, spec);
+        var path = TestAudio.CutOffWma(dir, spec);
         double plays;
         using (var reader = new NAudio.Wave.MediaFoundationReader(path))
         {
@@ -485,7 +464,7 @@ public class RecordingInfoTests
     {
         using var dir = new TestAudio.TempDir();
         var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, 16000, 1, 16));
-        var path = CutOffWma(dir, spec);
+        var path = TestAudio.CutOffWma(dir, spec);
         var length = Files.RecordingInfo.Duration(path)!.Value;
         using (var f = new FileStream(path, FileMode.Append)) f.Write(new byte[4096]);
         Assert.Equal(length, Files.RecordingInfo.Duration(path));
