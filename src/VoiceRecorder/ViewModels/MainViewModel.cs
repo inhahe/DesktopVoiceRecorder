@@ -74,6 +74,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private Action? _promptThen;
     private string? _statusMessage;
     private string? _statusFile;
+    private readonly BackgroundQuery _sizeQuery = new("Reading the recording's size");
     private bool _statusIsError;
     private string? _privacyMessage;
     private string _timerText = "00:00";
@@ -227,7 +228,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         RecorderState.Recording when _recorder.PausedForInput => $"Waiting for {InputDevices.DisplayName(_recorder.Input)}",
         RecorderState.Monitoring when _recorder.CapturingFrom is { } d => $"Monitoring {d}",
         RecorderState.Monitoring when _recorder.InputProblem is { } problem && !InputMissing =>
-            $"Couldn't open {InputDevices.DisplayName(_recorder.Input)} ({problem}). Choose it again to retry.",
+            $"Couldn't open {InputDevices.DisplayName(_recorder.Input)} ({problem}). Turn Monitor off and on again to retry.",
         RecorderState.Monitoring => $"Waiting for {InputDevices.DisplayName(_recorder.Input)} to be connected",
         _ => null,
     };
@@ -455,9 +456,17 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             _recorder.StartRecording(spec, path);
         }
-        catch (Exception e) when (e is InputUnavailableException or CaptureDeviceLostException)
+        catch (Exception e) when (e is InputUnavailableException || e is CaptureDeviceLostException && InputMissing)
         {
             RequireInput(Record); // unplugged between the check and the open
+            return;
+        }
+        catch (CaptureDeviceLostException e)
+        {
+            // Still listed: the list may not have caught up with an unplug yet, or the device is
+            // attached and failing. Either way "plug it in" isn't the remedy; saying what happened is.
+            AppLog.Error($"Starting a recording to {path} failed", e);
+            _view?.ShowError("Recording failed", $"{e.Message} Try again in a moment.");
             return;
         }
         catch (MicrophoneAccessDeniedException e)
@@ -516,9 +525,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         else if (name is not null)
         {
-            var size = File.Exists(report.File) ? StorageInfo.FormatBytes(new FileInfo(report.File!).Length) : "";
             var clipped = report.ClippedSamples > 0 ? " — the audio clipped; try a lower gain" : "";
-            SetStatus($"Saved {name} ({StorageInfo.FormatClock(report.Duration)}, {size}){clipped}", error: report.ClippedSamples > 0, file: report.File);
+            SetStatus($"Saved {name} ({StorageInfo.FormatClock(report.Duration)}, {StorageInfo.FormatBytes(report.Bytes)}){clipped}",
+                error: report.ClippedSamples > 0, file: report.File);
         }
         else
         {
@@ -527,10 +536,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>Finalises a take synchronously: Windows is ending the session, or the app crashed.</summary>
-    public void SaveNow()
+    /// <param name="onUiThread">
+    /// False for the last resort after a fatal error, run on the faulting thread because the UI
+    /// thread is stuck: the file is finished and logged, and the window, which belongs to the stuck
+    /// thread, is left alone.
+    /// </param>
+    public void SaveNow(bool onUiThread = true)
     {
-        if (_recorder.StopNow() is not { } report) return;
+        if (_recorder.StopNow(notify: onUiThread) is not { } report) return;
         AppLog.Info($"Saved on the way out: {report.File}, {report.Duration}, error {report.Error ?? "none"}");
+        if (!onUiThread) return;
         // Windows may yet cancel the shutdown, and then the window carries on: it must describe the
         // take as ended. The status line only; a dialog could hold up the shutdown.
         Setup.Unlock();
@@ -784,9 +799,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (_recorder.CurrentFile is { } f)
             {
-                var length = SafeLength(f);
-                LiveFileText = $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(length)}";
-                Recordings.UpdateRecordingSize(length);
+                _sizeQuery.Run(() => SafeLength(f), length =>
+                {
+                    if (_recorder.CurrentFile != f) return; // the take ended meanwhile
+                    LiveFileText = $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(length)}";
+                    Recordings.UpdateRecordingSize(length);
+                });
             }
             else
             {

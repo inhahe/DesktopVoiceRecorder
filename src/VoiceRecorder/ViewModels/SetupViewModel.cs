@@ -29,11 +29,12 @@ public sealed class SetupViewModel : ViewModelBase
     private readonly Func<string, bool> _fileExists;
     private string _baseName = "";
     private string? _autoName;
-    private string? _reusedName;
-    private bool _storageBusy;
+    private bool _nameIsAppChoice;
+    private bool _renaming;
+    private readonly BackgroundQuery _nameQuery = new("Looking up the next file name");
+    private readonly BackgroundQuery _storageQuery = new("Reading the free space");
     private (string BaseName, string Extension, string Folder)? _resolvedFor;
     private string? _resolvedName;
-    private int _resolving;
     private string? _freshChoice;
     private IReadOnlyList<NameChoice> _nameChoices = [];
     private bool _isLocked;
@@ -72,9 +73,27 @@ public sealed class SetupViewModel : ViewModelBase
         set
         {
             if (!Set(ref _baseName, value)) return;
-            // Picking the ▾ list's fresh timestamp makes it a timestamp name again.
-            if (value == _freshChoice) _autoName = value;
+            if (!_renaming)
+            {
+                _nameIsAppChoice = false;
+                // Picking the ▾ list's fresh timestamp makes it a timestamp name again.
+                if (value == _freshChoice) _autoName = value;
+            }
             RaiseNameDerived();
+        }
+    }
+
+    /// <summary>Sets the name as the app, rather than the user, choosing it; whose choice it is stays as it was.</summary>
+    private void Rename(string value)
+    {
+        _renaming = true;
+        try
+        {
+            BaseName = value;
+        }
+        finally
+        {
+            _renaming = false;
         }
     }
 
@@ -101,19 +120,19 @@ public sealed class SetupViewModel : ViewModelBase
 
     /// <summary>
     /// Finds the first free "_2", "_3", … for the name, in the background: each candidate is a check
-    /// for an existing file, which on a network share that has dropped blocks for the OS's timeout,
-    /// and this runs on every keystroke. A lookup overtaken by a newer one is dropped.
+    /// for an existing file, and this runs on every keystroke.
     /// </summary>
-    private async Task ResolveNameAsync()
+    private void ResolveName()
     {
-        var version = ++_resolving;
         if (IsLocked || NameError is not null) return;
         var lookup = NameLookup();
-        var name = await Task.Run(() => FileNaming.NextAvailableName(lookup.BaseName, lookup.Extension,
-            n => _fileExists(Path.Combine(lookup.Folder, n))));
-        if (version != _resolving) return;
-        (_resolvedFor, _resolvedName) = (lookup, name);
-        Raise(nameof(ResolvedNameText));
+        _nameQuery.Run(
+            () => FileNaming.NextAvailableName(lookup.BaseName, lookup.Extension, n => _fileExists(Path.Combine(lookup.Folder, n))),
+            name =>
+            {
+                (_resolvedFor, _resolvedName) = (lookup, name);
+                Raise(nameof(ResolvedNameText));
+            });
     }
 
     /// <summary>The ▾ list: a fresh timestamp, then the remembered names.</summary>
@@ -135,15 +154,14 @@ public sealed class SetupViewModel : ViewModelBase
         if (_settings.ReuseLastFilename && recent.Count > 0)
         {
             _autoName = null;
-            _reusedName = recent[0];
-            BaseName = recent[0];
+            Rename(recent[0]);
         }
         else
         {
-            _reusedName = null;
             _autoName = FreshName();
-            BaseName = _autoName;
+            Rename(_autoName);
         }
+        _nameIsAppChoice = true;
     }
 
     /// <summary>
@@ -156,7 +174,7 @@ public sealed class SetupViewModel : ViewModelBase
         if (!IsLocked && NameIsTimestamp)
         {
             _autoName = fresh;
-            BaseName = fresh;
+            Rename(fresh);
         }
         _freshChoice = fresh;
         _nameChoices = [new NameChoice($"New timestamp ({fresh})", fresh, IsFresh: true),
@@ -170,7 +188,7 @@ public sealed class SetupViewModel : ViewModelBase
         if (NameIsTimestamp)
         {
             _autoName = FreshName();
-            BaseName = _autoName;
+            Rename(_autoName);
         }
         return BaseName.Trim();
     }
@@ -242,9 +260,9 @@ public sealed class SetupViewModel : ViewModelBase
     private void ApplySettings(AudioFormatSpec oldDefaults)
     {
         Picker.Spec = Normalised(Spec) == Normalised(oldDefaults) ? _settings.DefaultSpec(_catalog) : Spec;
-        // A name the app chose and nobody has typed over starts again under the new settings (reuse
-        // turned off, the remembered names forgotten, a new pattern); a typed one is kept.
-        if (NameIsTimestamp || (_reusedName is not null && BaseName == _reusedName)) ResetName();
+        // A name the app chose starts again under the new settings (reuse turned off, the remembered
+        // names forgotten, a new pattern); one the user typed or picked from the list is kept.
+        if (_nameIsAppChoice) ResetName();
         RefreshAutoName();
         RaiseDefaults();
         RaiseNameDerived();
@@ -331,31 +349,15 @@ public sealed class SetupViewModel : ViewModelBase
         ? "Free space unknown"
         : $"{StorageInfo.FormatDuration(StorageInfo.AvailableSeconds(_freeBytes, Spec))} of audio fits ({StorageInfo.FormatBytes(_freeBytes)} free)";
 
-    /// <summary>
-    /// Re-reads the free space, in the background: on a network share that has dropped the query
-    /// blocks for the OS's timeout, which would freeze the window. Call every few seconds.
-    /// </summary>
-    public void RefreshStorage() => _ = RefreshStorageAsync();
-
-    private async Task RefreshStorageAsync()
+    /// <summary>Re-reads the free space, in the background (see <see cref="BackgroundQuery"/>). Call every few seconds.</summary>
+    public void RefreshStorage()
     {
-        if (_storageBusy) return; // the one in flight re-reads if the folder changes meanwhile
-        _storageBusy = true;
-        try
+        var folder = _settings.EffectiveSaveDirectory;
+        _storageQuery.Run(() => StorageInfo.FreeBytes(folder), free =>
         {
-            string folder;
-            do
-            {
-                folder = _settings.EffectiveSaveDirectory;
-                _freeBytes = await Task.Run(() => StorageInfo.FreeBytes(folder));
-            }
-            while (folder != _settings.EffectiveSaveDirectory);
+            _freeBytes = free;
             RaiseStorage();
-        }
-        finally
-        {
-            _storageBusy = false;
-        }
+        });
     }
 
     public void OnFolderChanged()
@@ -414,6 +416,6 @@ public sealed class SetupViewModel : ViewModelBase
     private void RaiseNameDerived()
     {
         Raise(nameof(NameError), nameof(ResolvedNameText));
-        _ = ResolveNameAsync();
+        ResolveName();
     }
 }

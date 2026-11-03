@@ -15,6 +15,7 @@ public partial class App : Application
     private WasapiBackend? _backend;
     private Recorder? _recorder;
     private MainViewModel? _vm;
+    private bool _started; // the main window has loaded: errors from here on are not startup failures
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -63,6 +64,7 @@ public partial class App : Application
         _vm = new MainViewModel(settings, store, catalog, _recorder, Dispatcher);
         var window = new MainWindow(_vm);
         MainWindow = window;
+        window.Loaded += (_, _) => _started = true;
         window.Show();
         if (!settings.FirstRunComplete) window.AskForFolder(firstRun: true);
     }
@@ -95,18 +97,18 @@ public partial class App : Application
     {
         AppLog.Error("Unhandled UI exception", e.Exception);
         e.Handled = true;
-        var starting = MainWindow is not { IsLoaded: true };
-        MessageBox.Show($"{(starting ? "Voice Recorder couldn't start" : "Something went wrong")}:\n\n{e.Exception.Message}\n\nDetails are in the log ({AppLog.FilePath}).",
+        MessageBox.Show($"{(_started ? "Something went wrong" : "Voice Recorder couldn't start")}:\n\n{e.Exception.Message}\n\nDetails are in the log ({AppLog.FilePath}).",
             "Voice Recorder", MessageBoxButton.OK, MessageBoxImage.Error);
-        if (starting) Shutdown(1);
+        if (!_started) Shutdown(1);
     }
 
     /// <summary>
     /// The process is about to die: save what has been recorded before it does. This runs on the
     /// faulting worker thread (UI exceptions are handled above), and the recorder belongs to the UI
     /// thread, so the save is handed to it. Only if the UI thread never even starts it (it may be the
-    /// thing that is stuck) is it done here instead, as the last chance to finish the file; once the
-    /// UI thread has started it, it is left to finish there, never run twice at once.
+    /// thing that is stuck) is it done here instead, as the last chance to finish the file, leaving
+    /// the window alone; once the UI thread has started it, it is left to finish there, never run
+    /// twice at once.
     /// </summary>
     private void OnFatalException(object sender, UnhandledExceptionEventArgs e)
     {
@@ -114,9 +116,9 @@ public partial class App : Application
         if (_vm is not { } vm) return;
         try
         {
-            var op = Dispatcher.BeginInvoke(vm.SaveNow, DispatcherPriority.Send);
+            var op = Dispatcher.BeginInvoke(() => vm.SaveNow(onUiThread: true), DispatcherPriority.Send);
             if (op.Wait(TimeSpan.FromSeconds(5)) == DispatcherOperationStatus.Completed) return;
-            if (op.Abort()) vm.SaveNow(); // never started: do it here
+            if (op.Abort()) vm.SaveNow(onUiThread: false); // never started: do it here
             else op.Wait(TimeSpan.FromSeconds(60)); // started: let the UI thread finish the file
         }
         catch (Exception ex)

@@ -194,6 +194,7 @@ public partial class MainWindow : Window, IMainView
         "Ctrl+S\tStop and save\n" +
         "Ctrl+M\tMonitor input levels\n" +
         "Ctrl+N\tEdit the next file name\n" +
+        "Alt+Down, F4\tIn the file name: list the remembered names\n" +
         "Ctrl+F\tFilter the recordings\n" +
         "Ctrl+,\tSettings\n" +
         "F5\tRefresh the recordings\n\n" +

@@ -91,7 +91,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private string _folder = "";
     private string _filter = "";
     private volatile string? _recordingPath;
-    private int _listing;
+    private readonly BackgroundQuery _listing = new("Listing the recordings");
     private RecordingItem? _selected;
     private string? _error;
 
@@ -217,30 +217,35 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     });
 
     /// <summary>
-    /// Re-lists the folder in the background, then applies the result here, keeping items (and
-    /// their selection) that are unchanged. In the background because on a network share that has
-    /// dropped, listing blocks for the OS's timeout. A listing overtaken by a newer one is dropped.
+    /// Re-lists the folder in the background (see <see cref="BackgroundQuery"/>), then applies the
+    /// result here, keeping items (and their selection) that are unchanged.
     /// </summary>
-    public void Refresh() => _ = RefreshAsync();
-
-    private async Task RefreshAsync()
+    public void Refresh()
     {
-        var version = ++_listing;
         var folder = _folder;
-        var (files, error) = await Task.Run(() => List(folder));
-        if (version != _listing) return;
-        Error = error;
-        Apply(files);
+        _listing.Run(() => List(folder), listed =>
+        {
+            Error = listed.Error;
+            Apply(listed.Files);
+        });
     }
 
-    /// <summary>The folder's audio files (their sizes and times read with the listing), or why not.</summary>
+    /// <summary>
+    /// The folder's audio files (their sizes and times read with the listing), or why not. Paths
+    /// are compared ignoring case everywhere, so of two names that differ only in case (possible
+    /// in a folder with case sensitivity turned on) one is listed.
+    /// </summary>
     private static (List<FileInfo> Files, string? Error) List(string folder)
     {
         try
         {
             if (string.IsNullOrEmpty(folder)) return ([], null);
             if (!Directory.Exists(folder)) return ([], "This folder doesn't exist yet. It will be created when you record.");
-            return (new DirectoryInfo(folder).EnumerateFiles().Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension)).ToList(), null);
+            var files = new DirectoryInfo(folder).EnumerateFiles()
+                .Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension))
+                .DistinctBy(f => f.FullName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return (files, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

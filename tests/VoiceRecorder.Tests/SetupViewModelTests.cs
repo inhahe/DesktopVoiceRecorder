@@ -85,6 +85,19 @@ public class SetupViewModelTests : IDisposable
     }
 
     [Fact]
+    public void A_timestamp_picked_from_the_list_survives_a_settings_change()
+    {
+        var settings = Settings(reuseLast: true);
+        settings.RememberBaseName("Interview");
+        var setup = Make(settings);
+        setup.RefreshAutoName(); // the ▾ list opening
+        var fresh = setup.NameChoices[0].Value;
+        setup.BaseName = fresh;
+        setup.OnSettingsChanged(settings.DefaultSpec(Catalog)); // OK in Settings, nothing changed
+        Assert.Equal(fresh, setup.BaseName);
+    }
+
+    [Fact]
     public void A_settings_change_keeps_a_typed_name()
     {
         var settings = Settings(reuseLast: true);

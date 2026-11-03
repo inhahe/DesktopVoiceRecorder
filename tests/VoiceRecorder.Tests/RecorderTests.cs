@@ -17,7 +17,21 @@ internal sealed class FakeBackend : IAudioBackend
 
     public List<FakeStream> Opened { get; } = [];
 
-    public Exception? FailNextOpen { get; set; }
+    private Exception? _failure;
+    private int _failures;
+
+    /// <summary>The next open throws this.</summary>
+    public Exception? FailNextOpen
+    {
+        get => _failures > 0 ? _failure : null;
+        set => FailOpens(value, value is null ? 0 : 1);
+    }
+
+    /// <summary>The next <paramref name="times"/> opens throw <paramref name="error"/>.</summary>
+    public void FailOpens(Exception? error, int times) => (_failure, _failures) = (error, times);
+
+    /// <summary>Opens tried, failed ones included.</summary>
+    public int OpenAttempts { get; private set; }
 
     public FakeStream? Live => Opened.LastOrDefault(s => !s.Disposed);
 
@@ -29,9 +43,10 @@ internal sealed class FakeBackend : IAudioBackend
 
     public ICaptureStream Open(string deviceId, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink)
     {
-        if (FailNextOpen is { } e)
+        OpenAttempts++;
+        if (_failures > 0 && _failure is { } e)
         {
-            FailNextOpen = null;
+            _failures--;
             throw e;
         }
         var option = _inputs.FirstOrDefault(o => o.Id == deviceId) ?? throw new CaptureDeviceLostException($"{deviceId} isn't connected.");
@@ -79,6 +94,9 @@ internal sealed class FakeEncoder(AudioFormatSpec spec, string path) : IPcmEncod
 
     public bool Aborted;
 
+    /// <summary>Finishing throws, before anything is written: the file stays as it was reserved, empty.</summary>
+    public bool FailFinish;
+
     public float LastSample;
 
     private int _buffers;
@@ -94,6 +112,7 @@ internal sealed class FakeEncoder(AudioFormatSpec spec, string path) : IPcmEncod
 
     public void Finish()
     {
+        if (FailFinish) throw new IOException("finalising failed");
         Finished = true;
         File.WriteAllText(Path, $"{Frames}");
     }
@@ -367,6 +386,21 @@ public class RecorderTests : IDisposable
         Assert.Null(_backend.Live);
     }
 
+    /// <summary>Monitoring too: it stops reopening, and says why rather than "waiting to be connected".</summary>
+    [Fact]
+    public void Monitoring_a_device_that_keeps_dropping_out_says_why()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        for (var i = 0; i < 3; i++)
+        {
+            _backend.Live!.Lose();
+            Pump();
+        }
+        Assert.Null(_backend.Live);
+        Assert.Contains("disconnected", _recorder.InputProblem);
+    }
+
     [Fact]
     public void A_capture_error_partway_stops_and_keeps_the_take()
     {
@@ -565,7 +599,7 @@ public class RecorderTests : IDisposable
     }
 
     [Fact]
-    public void Monitoring_says_why_a_device_failed_and_retries_when_chosen_again()
+    public void Monitoring_says_why_a_device_failed_and_retries_when_restarted()
     {
         _recorder.Input = InputSelection.Of(Mic);
         _recorder.StartMonitoring(48000, 1);
@@ -574,9 +608,101 @@ public class RecorderTests : IDisposable
         Pump();
         Assert.Null(_recorder.CapturingFrom);
         Assert.Contains("exclusively", _recorder.InputProblem);
-        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StopMonitoring();
+        _recorder.StartMonitoring(48000, 1);
         Assert.NotNull(_recorder.CapturingFrom);
         Assert.Null(_recorder.InputProblem);
+    }
+
+    /// <summary>A recorder whose retries of a listed device come quickly.</summary>
+    private Recorder QuickRetrying() => new(_backend, (spec, path) =>
+    {
+        var e = new FakeEncoder(spec, path);
+        _encoders.Add(e);
+        return e;
+    }, a => { lock (_posted) _posted.Enqueue(a); }, _ => long.MaxValue, retryDelay: TimeSpan.FromMilliseconds(20));
+
+    /// <summary>
+    /// An open that fails as a lost device while the device is still listed (its endpoint being
+    /// rebuilt) is tried again by itself: the device list won't change to prompt a retry.
+    /// </summary>
+    [Fact]
+    public void Monitoring_retries_a_listed_device_lost_during_the_open()
+    {
+        using var recorder = QuickRetrying();
+        recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured.");
+        recorder.StartMonitoring(48000, 1);
+        Assert.Null(recorder.CapturingFrom);
+        Assert.Contains("reconfigured", recorder.InputProblem); // attached, so said as its problem
+        Pump(() => recorder.CapturingFrom is not null);
+        Assert.Null(recorder.InputProblem);
+    }
+
+    /// <summary>
+    /// Mid-take, the same: retried a few times, then left paused with the reason, so the prompt
+    /// says it stopped working rather than that it was unplugged; choosing it again retries.
+    /// </summary>
+    [Fact]
+    public void A_listed_device_that_keeps_failing_is_retried_then_reported()
+    {
+        using var recorder = QuickRetrying();
+        recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("failing.wav");
+        File.WriteAllText(path, "");
+        recorder.StartRecording(Spec, path);
+        _backend.FailOpens(new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured."), 100);
+        var before = _backend.OpenAttempts;
+        _backend.Live!.Lose();
+        Pump(() => _backend.OpenAttempts >= before + 4);
+        Thread.Sleep(150);
+        Pump();
+        Assert.Equal(before + 4, _backend.OpenAttempts); // the reopen, then three retries, then no more
+        Assert.True(recorder.PausedForInput);
+        Assert.Contains("reconfigured", recorder.InputProblem);
+
+        _backend.FailOpens(null, 0);
+        recorder.Input = InputSelection.Of(Mic);
+        Assert.False(recorder.IsPaused);
+        recorder.StopNow();
+    }
+
+    [Fact]
+    public void A_take_that_failed_to_finalise_an_empty_file_keeps_nothing()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        _encoders[0].FailFinish = true;
+        var report = Stop();
+        Assert.Null(report.File);
+        Assert.Contains("finalising failed", report.Error);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void A_stop_report_carries_the_files_size()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        var report = Stop();
+        Assert.Equal(new FileInfo(path).Length, report.Bytes);
+        Assert.True(report.Bytes > 0);
+    }
+
+    /// <summary>The fatal-error fallback stops from a foreign thread: it must not call into the window.</summary>
+    [Fact]
+    public void Stop_now_without_notifying_raises_nothing()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        var raised = 0;
+        _recorder.StateChanged += () => raised++;
+        Assert.NotNull(_recorder.StopNow(notify: false));
+        Assert.Equal(0, raised);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
     }
 
     [Fact]

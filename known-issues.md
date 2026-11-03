@@ -63,8 +63,8 @@ through Windows' policy interface, which looks to the app exactly like an unplug
 
 ## A save folder on a dropped network share can still freeze the window when used
 
-What runs by itself (the free-space checks, the folder listing, the name preview) happens off the
-UI thread, so a share that drops doesn't freeze the window. What the user starts still touches the
+What runs by itself (the free-space checks, the folder listing, the name preview, the live take's
+size) happens off the UI thread, so a share that drops doesn't freeze the window. What the user starts still touches the
 folder on the UI thread and waits out Windows' timeout (tens of seconds) before reporting the
 error: Record (creating the folder and reserving the file), choosing a folder (the test write),
 Open folder, renaming a recording, and setting up the folder's watcher when the folder changes. A
@@ -82,6 +82,10 @@ overhead and VBR ignored).
 
 Not its subfolders, and not files in other folders. Recordings made into an earlier folder are
 listed again by choosing that folder.
+
+Paths are compared ignoring case throughout, as Windows does by default. In a folder with case
+sensitivity turned on (`fsutil file setCaseSensitiveInfo`, usually for WSL), two recordings whose
+names differ only in case are listed as one.
 
 ## No in-app playback
 

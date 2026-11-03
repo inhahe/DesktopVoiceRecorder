@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using VoiceRecorder.Audio;
-using VoiceRecorder.Recording;
 
 namespace VoiceRecorder.App.Controls;
 
@@ -11,43 +10,28 @@ namespace VoiceRecorder.App.Controls;
 /// Green below -12 dB, amber to -3 dB, red above. Bars rise instantly and fall at a fixed rate, the
 /// way hardware meters do, so a brief peak is visible long enough to see.
 /// </summary>
-/// <remarks>
-/// Drawn every frame while active, so nothing that doesn't change is rebuilt per frame: the theme
-/// brushes are resource references (WPF updates them when the theme changes), and the scale's
-/// labels and the hold mark's pen are cached until a brush or the DPI changes.
-/// </remarks>
-public sealed class LevelMeterView : FrameworkElement
+/// <remarks>The scale's labels and the hold mark's pen are cached (see <see cref="MeterView"/>).</remarks>
+public sealed class LevelMeterView : MeterView
 {
     private const float FloorDb = -60f;
     private const float FallDbPerSecond = 26f;
     private const double HoldSeconds = 1.5;
     private static readonly float[] Ticks = [-48, -36, -24, -12, -6, -3, 0];
 
-    public static readonly DependencyProperty SourceProperty = DependencyProperty.Register(
-        nameof(Source), typeof(Recorder), typeof(LevelMeterView), new PropertyMetadata(null));
-
-    public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
-        nameof(IsActive), typeof(bool), typeof(LevelMeterView), new PropertyMetadata(false, (d, _) => ((LevelMeterView)d).Wake()));
-
     public static readonly DependencyProperty ChannelsProperty = DependencyProperty.Register(
         nameof(Channels), typeof(int), typeof(LevelMeterView), new FrameworkPropertyMetadata(1, FrameworkPropertyMetadataOptions.AffectsRender));
 
-    private static readonly DependencyProperty TrackBrushProperty = ThemeBrush("TrackBrush", Brushes.WhiteSmoke);
-    private static readonly DependencyProperty TextBrushProperty = ThemeBrush("TextBrush", Brushes.Gray);
-    private static readonly DependencyProperty GreenBrushProperty = ThemeBrush("GreenBrush", Brushes.Green);
-    private static readonly DependencyProperty AmberBrushProperty = ThemeBrush("AmberBrush", Brushes.Orange);
-    private static readonly DependencyProperty RedBrushProperty = ThemeBrush("RedBrush", Brushes.Red);
-    private static readonly DependencyProperty HoldBrushProperty = ThemeBrush("HoldBrush", Brushes.Black);
-
-    private static DependencyProperty ThemeBrush(string name, Brush fallback) => DependencyProperty.Register(
-        name, typeof(Brush), typeof(LevelMeterView),
-        new FrameworkPropertyMetadata(fallback, FrameworkPropertyMetadataOptions.AffectsRender, (d, _) => ((LevelMeterView)d).ClearCache()));
+    private static readonly DependencyProperty TrackBrushProperty = ThemeBrush(typeof(LevelMeterView), "TrackBrush", Brushes.WhiteSmoke);
+    private static readonly DependencyProperty TextBrushProperty = ThemeBrush(typeof(LevelMeterView), "TextBrush", Brushes.Gray);
+    private static readonly DependencyProperty GreenBrushProperty = ThemeBrush(typeof(LevelMeterView), "GreenBrush", Brushes.Green);
+    private static readonly DependencyProperty AmberBrushProperty = ThemeBrush(typeof(LevelMeterView), "AmberBrush", Brushes.Orange);
+    private static readonly DependencyProperty RedBrushProperty = ThemeBrush(typeof(LevelMeterView), "RedBrush", Brushes.Red);
+    private static readonly DependencyProperty HoldBrushProperty = ThemeBrush(typeof(LevelMeterView), "HoldBrush", Brushes.Black);
 
     private float[] _level = [FloorDb];
     private float[] _hold = [FloorDb];
     private double[] _holdAge = [0];
     private TimeSpan _last;
-    private bool _rendering;
     private FormattedText[]? _tickLabels;
     private FormattedText[]? _channelLabels;
     private Pen? _holdPen;
@@ -60,20 +44,6 @@ public sealed class LevelMeterView : FrameworkElement
         SetResourceReference(AmberBrushProperty, "SystemFillColorCautionBrush");
         SetResourceReference(RedBrushProperty, "SystemFillColorCriticalBrush");
         SetResourceReference(HoldBrushProperty, "TextFillColorPrimaryBrush");
-        Loaded += (_, _) => Wake();
-        Unloaded += (_, _) => Sleep();
-    }
-
-    public Recorder? Source
-    {
-        get => (Recorder?)GetValue(SourceProperty);
-        set => SetValue(SourceProperty, value);
-    }
-
-    public bool IsActive
-    {
-        get => (bool)GetValue(IsActiveProperty);
-        set => SetValue(IsActiveProperty, value);
     }
 
     /// <summary>Bars to draw while idle; while active the audio's own channel count wins.</summary>
@@ -83,42 +53,20 @@ public sealed class LevelMeterView : FrameworkElement
         set => SetValue(ChannelsProperty, value);
     }
 
-    private Brush Theme(DependencyProperty p) => (Brush)GetValue(p);
-
-    private void ClearCache()
+    protected override void ClearCache()
     {
         _tickLabels = null;
         _channelLabels = null;
         _holdPen = null;
     }
 
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        ClearCache();
-        base.OnDpiChanged(oldDpi, newDpi);
-    }
+    protected override void OnWake() => _last = TimeSpan.Zero;
 
-    private void Wake()
+    protected override bool OnFrame(TimeSpan now)
     {
-        if (_rendering || !IsLoaded) return;
-        _rendering = true;
-        _last = TimeSpan.Zero;
-        CompositionTarget.Rendering += OnFrame;
-    }
-
-    private void Sleep()
-    {
-        if (!_rendering) return;
-        _rendering = false;
-        CompositionTarget.Rendering -= OnFrame;
-    }
-
-    private void OnFrame(object? sender, EventArgs e)
-    {
-        var now = ((RenderingEventArgs)e).RenderingTime;
         var dt = _last == TimeSpan.Zero ? 1 / 60.0 : Math.Clamp((now - _last).TotalSeconds, 0, 0.25);
         _last = now;
-        if (dt == 0) return; // the same frame reported twice
+        if (dt == 0) return true; // the same frame reported twice
 
         var peaks = IsActive && Source is { } s ? s.TakePeaks() : [];
         var channels = peaks.Length > 0 ? peaks.Length : Math.Max(1, Channels);
@@ -145,8 +93,7 @@ public sealed class LevelMeterView : FrameworkElement
             }
             if (_level[c] > FloorDb || _hold[c] > FloorDb) moving = true;
         }
-        InvalidateVisual();
-        if (!IsActive && !moving) Sleep();
+        return moving;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -155,8 +102,8 @@ public sealed class LevelMeterView : FrameworkElement
         var h = ActualHeight;
         if (w <= 0 || h <= 0) return;
         var text = Theme(TextBrushProperty);
-        _tickLabels ??= Ticks.Select(t => Label(t == 0 ? "0" : t.ToString(CultureInfo.InvariantCulture), 9, text)).ToArray();
-        _channelLabels ??= [Label("L", 10, text), Label("R", 10, text)];
+        _tickLabels ??= Ticks.Select(t => Text(t == 0 ? "0" : t.ToString(CultureInfo.InvariantCulture), 9, text)).ToArray();
+        _channelLabels ??= [Text("L", 10, text), Text("R", 10, text)];
         _holdPen ??= Frozen(new Pen(Theme(HoldBrushProperty), 2));
         var track = Theme(TrackBrushProperty);
         var green = Theme(GreenBrushProperty);
@@ -203,13 +150,4 @@ public sealed class LevelMeterView : FrameworkElement
         var x1 = x(Math.Min(level, to));
         if (x1 > x0) dc.DrawRectangle(brush, null, new Rect(x0, y, x1 - x0, barH));
     }
-
-    private static Pen Frozen(Pen pen)
-    {
-        if (pen.CanFreeze) pen.Freeze();
-        return pen;
-    }
-
-    private FormattedText Label(string s, double size, Brush brush) => new(s, CultureInfo.CurrentUICulture,
-        FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 }

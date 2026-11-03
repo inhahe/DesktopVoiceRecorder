@@ -1,32 +1,23 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using VoiceRecorder.Audio;
-using VoiceRecorder.Recording;
 
 namespace VoiceRecorder.App.Controls;
 
 /// <summary>
-/// The live frequency spectrum, drawn as bars. While <see cref="IsActive"/> it reads the
+/// The live frequency spectrum, drawn as bars. While <see cref="MeterView.IsActive"/> it reads the
 /// recorder's bands every frame and eases the drawn bars towards them, so the display stays smooth
 /// between the analyzer's (coarser) updates; when inactive the bars settle to nothing and drawing stops.
 /// </summary>
 /// <remarks>
-/// Drawn every frame while active, so nothing that doesn't change is rebuilt per frame: the theme
-/// brushes are resource references (WPF updates them when the theme changes), and the labels, the
-/// border pen and the bars' gradient are cached until a brush, the DPI, the size or the rate changes.
+/// The labels and the border pen are cached (see <see cref="MeterView"/>); the bars' gradient is
+/// rebuilt when the plot moves or either of its colours changes.
 /// </remarks>
-public sealed class SpectrumView : FrameworkElement
+public sealed class SpectrumView : MeterView
 {
     private const float Ease = 0.35f;
     private const double Pad = 8, AxisHeight = 16;
     private static readonly (double Hz, string Label)[] AxisMarks = [(100, "100"), (1000, "1k"), (10000, "10k")];
-
-    public static readonly DependencyProperty SourceProperty = DependencyProperty.Register(
-        nameof(Source), typeof(Recorder), typeof(SpectrumView), new PropertyMetadata(null));
-
-    public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
-        nameof(IsActive), typeof(bool), typeof(SpectrumView), new PropertyMetadata(false, (d, _) => ((SpectrumView)d).Wake()));
 
     public static readonly DependencyProperty SampleRateProperty = DependencyProperty.Register(
         nameof(SampleRate), typeof(int), typeof(SpectrumView),
@@ -36,21 +27,16 @@ public sealed class SpectrumView : FrameworkElement
         nameof(IdleText), typeof(string), typeof(SpectrumView),
         new FrameworkPropertyMetadata("", FrameworkPropertyMetadataOptions.AffectsRender, (d, _) => ((SpectrumView)d)._idle = null));
 
-    private static readonly DependencyProperty BackgroundBrushProperty = ThemeBrush("BackgroundBrush", Brushes.WhiteSmoke);
-    private static readonly DependencyProperty StrokeBrushProperty = ThemeBrush("StrokeBrush", Brushes.LightGray);
-    private static readonly DependencyProperty TextBrushProperty = ThemeBrush("TextBrush", Brushes.Gray);
-    private static readonly DependencyProperty AccentBrushProperty = ThemeBrush("AccentBrush", new SolidColorBrush(Color.FromRgb(0x3F, 0x51, 0xB5)));
-    private static readonly DependencyProperty HotBrushProperty = ThemeBrush("HotBrush", Brushes.Red);
-
-    private static DependencyProperty ThemeBrush(string name, Brush fallback) => DependencyProperty.Register(
-        name, typeof(Brush), typeof(SpectrumView),
-        new FrameworkPropertyMetadata(fallback, FrameworkPropertyMetadataOptions.AffectsRender, (d, _) => ((SpectrumView)d).ClearCache()));
+    private static readonly DependencyProperty BackgroundBrushProperty = ThemeBrush(typeof(SpectrumView), "BackgroundBrush", Brushes.WhiteSmoke);
+    private static readonly DependencyProperty StrokeBrushProperty = ThemeBrush(typeof(SpectrumView), "StrokeBrush", Brushes.LightGray);
+    private static readonly DependencyProperty TextBrushProperty = ThemeBrush(typeof(SpectrumView), "TextBrush", Brushes.Gray);
+    private static readonly DependencyProperty AccentBrushProperty = ThemeBrush(typeof(SpectrumView), "AccentBrush", new SolidColorBrush(Color.FromRgb(0x3F, 0x51, 0xB5)));
+    private static readonly DependencyProperty HotBrushProperty = ThemeBrush(typeof(SpectrumView), "HotBrush", Brushes.Red);
 
     private float[] _display = [];
-    private bool _rendering;
     private Pen? _stroke;
     private Brush? _gradient;
-    private double _gradientTop, _gradientBottom;
+    private (double Top, double Bottom, Color Accent, Color Hot) _gradientFor;
     private (int Band, FormattedText Text)[]? _axis;
     private FormattedText? _idle;
 
@@ -61,20 +47,6 @@ public sealed class SpectrumView : FrameworkElement
         SetResourceReference(TextBrushProperty, "TextFillColorTertiaryBrush");
         SetResourceReference(AccentBrushProperty, "AccentFillColorDefaultBrush");
         SetResourceReference(HotBrushProperty, "SystemFillColorCriticalBrush");
-        Loaded += (_, _) => Wake();
-        Unloaded += (_, _) => Sleep();
-    }
-
-    public Recorder? Source
-    {
-        get => (Recorder?)GetValue(SourceProperty);
-        set => SetValue(SourceProperty, value);
-    }
-
-    public bool IsActive
-    {
-        get => (bool)GetValue(IsActiveProperty);
-        set => SetValue(IsActiveProperty, value);
     }
 
     /// <summary>The rate of the audio being analysed, for the frequency axis.</summary>
@@ -91,9 +63,7 @@ public sealed class SpectrumView : FrameworkElement
         set => SetValue(IdleTextProperty, value);
     }
 
-    private Brush Theme(DependencyProperty p) => (Brush)GetValue(p);
-
-    private void ClearCache()
+    protected override void ClearCache()
     {
         _stroke = null;
         _gradient = null;
@@ -101,27 +71,7 @@ public sealed class SpectrumView : FrameworkElement
         _idle = null;
     }
 
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
-    {
-        ClearCache();
-        base.OnDpiChanged(oldDpi, newDpi);
-    }
-
-    private void Wake()
-    {
-        if (_rendering || !IsLoaded) return;
-        _rendering = true;
-        CompositionTarget.Rendering += OnFrame;
-    }
-
-    private void Sleep()
-    {
-        if (!_rendering) return;
-        _rendering = false;
-        CompositionTarget.Rendering -= OnFrame;
-    }
-
-    private void OnFrame(object? sender, EventArgs e)
+    protected override bool OnFrame(TimeSpan renderingTime)
     {
         var targets = IsActive && Source is { } s ? s.SpectrumBands : [];
         var n = Source?.Analyzer.BandCount ?? targets.Length;
@@ -134,8 +84,7 @@ public sealed class SpectrumView : FrameworkElement
             _display[i] = Math.Abs(t - next) < 0.002f ? t : next;
             if (_display[i] != t || t > 0) moving = true;
         }
-        InvalidateVisual();
-        if (!IsActive && !moving) Sleep();
+        return moving;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -174,23 +123,28 @@ public sealed class SpectrumView : FrameworkElement
 
         if (!anything && !IsActive && !string.IsNullOrEmpty(IdleText))
         {
-            _idle ??= Text(IdleText, 12);
+            _idle ??= Text(IdleText, 12, Theme(TextBrushProperty));
             dc.DrawText(_idle, new Point((w - _idle.Width) / 2, (plot.Top + plot.Bottom - _idle.Height) / 2));
         }
     }
 
-    /// <summary>Accent at the bottom of the plot, the critical colour at the top; rebuilt when the plot moves.</summary>
+    /// <summary>
+    /// Accent at the bottom of the plot, the critical colour at the top. It copies the two colours,
+    /// so it is checked against them every frame: a theme brush can change its colour in place,
+    /// which no property change reports.
+    /// </summary>
     private Brush Gradient(Rect plot)
     {
-        if (_gradient is not null && _gradientTop == plot.Top && _gradientBottom == plot.Bottom) return _gradient;
         var accent = (Theme(AccentBrushProperty) as SolidColorBrush)?.Color ?? Color.FromRgb(0x3F, 0x51, 0xB5);
         var hot = (Theme(HotBrushProperty) as SolidColorBrush)?.Color ?? Colors.Red;
+        var key = (plot.Top, plot.Bottom, accent, hot);
+        if (_gradient is not null && _gradientFor == key) return _gradient;
         var gradient = new LinearGradientBrush(accent, hot, new Point(0, plot.Bottom), new Point(0, plot.Top))
         {
             MappingMode = BrushMappingMode.Absolute,
         };
         gradient.Freeze();
-        (_gradient, _gradientTop, _gradientBottom) = (gradient, plot.Top, plot.Bottom);
+        (_gradient, _gradientFor) = (gradient, key);
         return gradient;
     }
 
@@ -208,19 +162,10 @@ public sealed class SpectrumView : FrameworkElement
             for (var b = 0; b < edges.Count - 1; b++)
                 if (edges[b] * binHz <= hz && hz < edges[b + 1] * binHz)
                 {
-                    marks.Add((b, Text(label, 10)));
+                    marks.Add((b, Text(label, 10, Theme(TextBrushProperty))));
                     break;
                 }
         }
         return _axis = marks.ToArray();
     }
-
-    private static Pen Frozen(Pen pen)
-    {
-        if (pen.CanFreeze) pen.Freeze();
-        return pen;
-    }
-
-    private FormattedText Text(string s, double size) => new(s, CultureInfo.CurrentUICulture,
-        FlowDirection.LeftToRight, new Typeface("Segoe UI"), size, Theme(TextBrushProperty), VisualTreeHelper.GetDpi(this).PixelsPerDip);
 }
