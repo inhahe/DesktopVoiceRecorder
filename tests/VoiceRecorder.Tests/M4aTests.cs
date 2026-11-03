@@ -43,20 +43,34 @@ public class M4aTests
             if (copyAfter is { } t && copy is null && done + Rate / 10 >= (int)(Rate * t))
             {
                 // Media Foundation writes its fragments in bursts, from a thread of its own, so how
-                // far the file has got varies with the machine's load: wait for at least what the
-                // design promises, all but the last 2.5 s (at 128 kbps, 16 KB a second).
-                var promised = 3000 + (long)(16000 * (t - 2.5));
-                var deadline = Environment.TickCount64 + 10000;
-                while (new FileInfo(path).Length < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
+                // far the file has got varies with the machine's load.
+                WaitForFile(path, t);
                 copy = dir.File("crashed.m4a");
                 using var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 using var dst = File.Create(copy);
                 src.CopyTo(dst);
             }
         }
-        if (finish) enc.Finish();
-        else enc.Dispose();
+        if (finish)
+        {
+            enc.Finish();
+        }
+        else
+        {
+            // Encoded far faster than real time, the writer may not have caught up at all yet: a
+            // take recorded live keeps it two or three seconds behind, which is what is waited for.
+            WaitForFile(path, pcm.Length / (double)Rate);
+            enc.Dispose();
+        }
         return (path, copy);
+    }
+
+    /// <summary>Waits (up to 10 s) until the file holds what the design promises after <paramref name="seconds"/>: all but the last 2.5 s, at 128 kbps 16 KB a second.</summary>
+    private static void WaitForFile(string path, double seconds)
+    {
+        var promised = 3000 + (long)(16000 * (seconds - 2.5));
+        var deadline = Environment.TickCount64 + 10000;
+        while (new FileInfo(path).Length < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
     }
 
     /// <summary>Decodes all of <paramref name="path"/> through Media Foundation, mono.</summary>
