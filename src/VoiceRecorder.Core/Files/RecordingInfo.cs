@@ -26,8 +26,9 @@ public static class RecordingInfo
                 _ => MediaFoundationDuration(path),
             };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or InvalidDataException or ArgumentException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
+            // Any file can sit in the folder, damaged or not; its length just isn't known.
             return null;
         }
     }
@@ -85,7 +86,8 @@ public static class RecordingInfo
         if (bodyStart + 19 > first.Length || System.Text.Encoding.ASCII.GetString(first, bodyStart, 8) != "OpusHead") return null;
         var preSkip = BinaryPrimitives.ReadUInt16LittleEndian(first.AsSpan(bodyStart + 10));
 
-        // The last page starts at the last "OggS" whose header fits before the end.
+        // The last page is the last "OggS" that starts a whole page with a valid CRC: the bytes
+        // "OggS" can also turn up inside compressed audio, and a cut-off file ends mid-page.
         var tailLength = (int)Math.Min(f.Length, 65536 + 27 + 255);
         var tail = new byte[tailLength];
         f.Position = f.Length - tailLength;
@@ -94,10 +96,25 @@ public static class RecordingInfo
         {
             if (tail[i] != 'O' || tail[i + 1] != 'g' || tail[i + 2] != 'g' || tail[i + 3] != 'S') continue;
             var granule = BinaryPrimitives.ReadInt64LittleEndian(tail.AsSpan(i + 6));
-            if (granule < 0) continue; // a page that completes no packet
+            if (granule < 0 || !IsWholePage(tail.AsSpan(i))) continue; // -1: a page that completes no packet
             return TimeSpan.FromSeconds(Math.Max(0, granule - preSkip) / 48000.0);
         }
         return null;
+    }
+
+    /// <summary>True when <paramref name="data"/> starts with a complete Ogg page whose CRC matches.</summary>
+    private static bool IsWholePage(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 27) return false;
+        int segments = data[26];
+        if (data.Length < 27 + segments) return false;
+        var length = 27 + segments;
+        foreach (var lace in data.Slice(27, segments)) length += lace;
+        if (data.Length < length) return false;
+        var page = data[..length].ToArray();
+        var crc = BinaryPrimitives.ReadUInt32LittleEndian(page.AsSpan(22));
+        page.AsSpan(22, 4).Clear();
+        return Encoders.OggPageWriter.Crc(page) == crc;
     }
 
     private static TimeSpan? MediaFoundationDuration(string path)

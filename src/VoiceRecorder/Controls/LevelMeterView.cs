@@ -58,9 +58,6 @@ public sealed class LevelMeterView : FrameworkElement
         set => SetValue(ChannelsProperty, value);
     }
 
-    /// <summary>The highest held peak, in dBFS, for a numeric readout.</summary>
-    public float PeakHoldDb => _hold.Length == 0 ? FloorDb : _hold.Max();
-
     private void Wake()
     {
         if (_rendering || !IsLoaded) return;

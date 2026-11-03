@@ -18,14 +18,6 @@ public class FormatSpecTests
     public void Hz_labels(int hz, string label) => Assert.Equal(label, AudioFormatSpec.HzLabel(hz));
 
     [Fact]
-    public void Hz_list_label_sorts_and_shares_the_unit()
-    {
-        Assert.Equal("44.1 / 48 kHz", AudioFormatSpec.HzListLabel([48000, 44100]));
-        Assert.Equal("48 kHz", AudioFormatSpec.HzListLabel([48000]));
-        Assert.Equal("", AudioFormatSpec.HzListLabel([]));
-    }
-
-    [Fact]
     public void Snap_prefers_exact_then_nearest_and_leaves_alone_when_empty()
     {
         Assert.Equal(44100, AudioFormatSpec.Snap(44100, [16000, 44100, 48000]));
@@ -47,7 +39,6 @@ public class FormatSpecTests
     {
         foreach (var f in AudioFormats.All) Assert.Equal(f, AudioFormats.FromId(f.Id()));
         Assert.Null(AudioFormats.FromId("flac"));
-        Assert.Equal(AudioFormat.Wma, AudioFormats.FromExtension(".WMA"));
     }
 }
 
@@ -357,6 +348,58 @@ public class SpectrumAnalyzerTests
     {
         var bands = Run(new SpectrumAnalyzer(), TestAudio.Sine(48000, 2, 48000, 1000, 1f), channels: 2);
         Assert.InRange(bands.Max(), 0.9f, 1f);
+    }
+
+    /// <summary>The bar of a tone that stops, after <paramref name="silentSeconds"/> of silence.</summary>
+    private static float AfterSilence(int sampleRate, int chunkFrames, double silentSeconds)
+    {
+        var a = new SpectrumAnalyzer();
+        a.Reset(sampleRate);
+        var tone = TestAudio.Sine(sampleRate / 2, 1, sampleRate, 1000, 0.8f);
+        var silence = new float[(int)(sampleRate * silentSeconds)];
+        foreach (var signal in new[] { tone, silence })
+            for (var i = 0; i < signal.Length; i += chunkFrames)
+                a.Push(signal.AsSpan(i, Math.Min(chunkFrames, signal.Length - i)), 1);
+        return a.Bands.Max();
+    }
+
+    /// <summary>
+    /// How fast the bars fall doesn't depend on how the audio is cut into buffers: one analysis per
+    /// buffer made big buffers fall several times slower than small ones.
+    /// </summary>
+    [Theory]
+    [InlineData(48000)]
+    [InlineData(16000)]
+    public void Bars_fall_at_the_same_speed_whatever_the_buffer_size(int rate)
+    {
+        var reference = AfterSilence(rate, rate / 100, 0.2);
+        Assert.InRange(reference, 0.01f, 0.6f); // falling, not gone
+        Assert.Equal(reference, AfterSilence(rate, rate / 10, 0.2), 3);
+        Assert.Equal(reference, AfterSilence(rate, 7, 0.2), 3);
+    }
+
+    /// <summary>Nor on the sample rate: the analyses come at a fixed rate per second of audio.</summary>
+    [Theory]
+    [InlineData(8000)]
+    [InlineData(16000)]
+    [InlineData(48000)]
+    [InlineData(96000)]
+    public void Analyses_come_at_a_fixed_rate_per_second_of_audio(int rate)
+    {
+        var a = new SpectrumAnalyzer();
+        a.Reset(rate);
+        var signal = TestAudio.Sine(rate * 2, 1, rate, 440);
+        var updates = 0;
+        var last = a.Bands;
+        for (var i = 0; i < signal.Length; i += 32)
+        {
+            a.Push(signal.AsSpan(i, Math.Min(32, signal.Length - i)), 1);
+            if (!ReferenceEquals(a.Bands, last)) updates++;
+            last = a.Bands;
+        }
+        // Two seconds, less the time the window takes to fill.
+        var expected = (2.0 - (double)SpectrumAnalyzer.FftSize / rate) * SpectrumAnalyzer.UpdatesPerSecond;
+        Assert.InRange(updates, expected - 2, expected + 2);
     }
 
     [Fact]

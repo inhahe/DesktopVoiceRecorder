@@ -26,7 +26,8 @@ namespace VoiceRecorder.Recording;
 /// </remarks>
 internal sealed class CaptureEngine : ICaptureSink, IDisposable
 {
-    private readonly BlockingCollection<(float[] Buffer, int Length)> _queue = new();
+    /// <summary>Captured buffers, in order; a null buffer asks for the meters to be cleared at that point.</summary>
+    private readonly BlockingCollection<(float[]? Buffer, int Length)> _queue = new();
     private readonly Thread _thread;
     private readonly IPcmEncoder? _encoder;
     private readonly SpectrumAnalyzer _analyzer;
@@ -46,11 +47,12 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     private bool _completed;
 
     /// <summary>Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.</summary>
+    /// <param name="sampleRate">Frames per second of the audio that will arrive.</param>
     /// <param name="channels">Channels per frame of every buffer that will arrive.</param>
     /// <param name="encoder">Encoder for the processed audio, not yet started; null for monitoring.</param>
     /// <param name="onStreamEnded">A capture stream feeding this engine stopped by itself (any thread).</param>
     /// <param name="onEncoderFailed">The encoder threw; nothing more will be written (processing thread).</param>
-    public CaptureEngine(int channels, IPcmEncoder? encoder, SpectrumAnalyzer analyzer, LevelMeter meter,
+    public CaptureEngine(int sampleRate, int channels, IPcmEncoder? encoder, SpectrumAnalyzer analyzer, LevelMeter meter,
         Action<ICaptureStream, Exception> onStreamEnded, Action<Exception> onEncoderFailed)
     {
         Channels = channels;
@@ -59,7 +61,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _meter = meter;
         _onStreamEnded = onStreamEnded;
         _onEncoderFailed = onEncoderFailed;
-        _analyzer.Reset();
+        _analyzer.Reset(sampleRate);
         _meter.Reset();
         _thread = new Thread(Run) { Name = "capture-processing", IsBackground = true, Priority = ThreadPriority.AboveNormal };
         _thread.SetApartmentState(ApartmentState.MTA);
@@ -126,6 +128,11 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
 
         foreach (var (buffer, length) in _queue.GetConsumingEnumerable())
         {
+            if (buffer is null)
+            {
+                ClearMeters();
+                continue;
+            }
             try
             {
                 if (_failure is not null || _discard) continue;
@@ -172,9 +179,22 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
 
     /// <summary>
     /// Clears the meters, as when capture pauses: a meter frozen at its last level would read as
-    /// sound arriving.
+    /// sound arriving. Queued behind the audio already captured and done on the processing thread,
+    /// which owns the analyzer: cleared from here, audio still in the queue would light it again.
     /// </summary>
     public void ResetMeters()
+    {
+        try
+        {
+            _queue.Add((null, 0));
+        }
+        catch (InvalidOperationException)
+        {
+            // Completing: the meters are cleared once the queue has drained.
+        }
+    }
+
+    private void ClearMeters()
     {
         _analyzer.Reset();
         _meter.Reset();
@@ -194,7 +214,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _captureFailure = captureFailure;
         _queue.CompleteAdding();
         _thread.Join();
-        ResetMeters();
+        ClearMeters();
         return _result;
     }
 
@@ -206,7 +226,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _discard = true;
         _queue.CompleteAdding();
         _thread.Join();
-        ResetMeters();
+        ClearMeters();
     }
 
     public void Dispose()

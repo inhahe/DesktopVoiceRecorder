@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <!-- The app's view models are tested too, so the tests reference the WPF project. -->
+    <UseWPF>true</UseWPF>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
     <RootNamespace>VoiceRecorder.Tests</RootNamespace>
   </PropertyGroup>
 
@@ -14,10 +17,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\VoiceRecorder.Core\VoiceRecorder.Core.csproj" />
+    <ProjectReference Include="..\..\src\VoiceRecorder\VoiceRecorder.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <!-- UseWPF drops System.IO from the implicit usings (it clashes with WPF's Path shape). -->
+    <Using Include="System.IO" />
   </ItemGroup>
 
 </Project>

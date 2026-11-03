@@ -59,8 +59,6 @@ public sealed class RecordingItem : ViewModelBase
         }
     }
 
-    public bool DurationKnown => _durationKnown;
-
     /// <summary>For sorting: unknown lengths sort as zero.</summary>
     public double SortDuration => _duration?.TotalSeconds ?? 0;
 
@@ -92,7 +90,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private FileSystemWatcher? _watcher;
     private string _folder = "";
     private string _filter = "";
-    private string? _recordingPath;
+    private volatile string? _recordingPath;
     private RecordingItem? _selected;
     private string? _error;
 
@@ -176,7 +174,12 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
                 FileSystemEventHandler changed = (_, _) => ScheduleRefresh();
                 _watcher.Created += changed;
                 _watcher.Deleted += changed;
-                _watcher.Changed += changed;
+                // The take being recorded changes every second; its size is updated directly
+                // (UpdateRecordingSize) rather than by re-listing the whole folder each time.
+                _watcher.Changed += (_, e) =>
+                {
+                    if (!string.Equals(e.FullPath, _recordingPath, StringComparison.OrdinalIgnoreCase)) ScheduleRefresh();
+                };
                 _watcher.Renamed += (_, _) => ScheduleRefresh();
                 _watcher.Error += (_, _) => ScheduleRefresh();
                 _watcher.EnableRaisingEvents = true;
@@ -196,6 +199,14 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         _recordingPath = path;
         foreach (var item in Items) item.IsRecording = string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase);
         if (path is null) Refresh();
+    }
+
+    /// <summary>The take in progress has grown to <paramref name="bytes"/>.</summary>
+    public void UpdateRecordingSize(long bytes)
+    {
+        foreach (var item in Items)
+            if (item.IsRecording) item.Size = bytes;
+        Raise(nameof(SummaryText));
     }
 
     private void ScheduleRefresh() => _dispatcher.BeginInvoke(() =>
@@ -251,7 +262,17 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         foreach (var item in items)
         {
             var path = item.Path;
-            var duration = await Task.Run(() => RecordingInfo.Duration(path));
+            TimeSpan? duration;
+            try
+            {
+                duration = await Task.Run(() => RecordingInfo.Duration(path));
+            }
+            catch (Exception e)
+            {
+                // One unreadable file mustn't leave the rest of the batch unmeasured.
+                AppLog.Error($"Couldn't read the length of {path}", e);
+                duration = null;
+            }
             _durations[path] = (item.Size, item.Modified, duration);
             item.Duration = duration;
         }
@@ -281,13 +302,14 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>Sends recordings to the Recycle Bin. Returns why it couldn't, or null.</summary>
-    public string? Delete(IEnumerable<RecordingItem> items)
+    /// <param name="owner">The window Windows' own questions belong to (a file that can't be recycled is asked about).</param>
+    public string? Delete(IEnumerable<RecordingItem> items, IntPtr owner)
     {
         foreach (var item in items.ToList())
         {
             try
             {
-                RecycleBin.Send(item.Path);
+                RecycleBin.Send(item.Path, owner);
                 AppLog.Info($"Deleted {item.Path} (Recycle Bin)");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

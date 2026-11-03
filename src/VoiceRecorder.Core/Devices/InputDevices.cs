@@ -145,17 +145,6 @@ public static class InputDevices
         : pausedForInput ? Step.Resume
         : Step.Keep;
 
-    /// <summary>How the input selector names a selection, attached or not.</summary>
-    public static string Summary(IReadOnlyList<InputOption> options, InputSelection selection)
-    {
-        if (selection.IsAutomatic)
-        {
-            var current = Effective(options, selection);
-            return current is null ? AutomaticLabel + " — no microphone connected" : $"{AutomaticLabel} — {current.Name}";
-        }
-        return Match(options, selection)?.Name ?? DisplayName(selection) + DisconnectedSuffix;
-    }
-
     /// <summary>The name to show for a selection whether or not it is attached.</summary>
     public static string DisplayName(InputSelection selection) =>
         selection.IsAutomatic ? AutomaticLabel

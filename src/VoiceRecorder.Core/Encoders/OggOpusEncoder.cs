@@ -103,7 +103,7 @@ public sealed class OggOpusEncoder(AudioFormatSpec spec, string path) : IPcmEnco
         {
             _framesSincePage = 0;
             _ogg.FlushPage();
-            _file!.Flush();
+            _file!.Flush(flushToDisk: true);
         }
     }
 

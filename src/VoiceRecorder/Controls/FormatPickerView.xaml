@@ -1,0 +1,52 @@
+<UserControl x:Class="VoiceRecorder.App.Controls.FormatPickerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- DataContext: a FormatPickerViewModel. -->
+    <UserControl.Resources>
+        <!-- Formats this PC can't encode are listed but disabled, with the reason as a tooltip. -->
+        <Style x:Key="ChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+            <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
+            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="8" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="8" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Grid.Column="0">
+            <TextBlock Text="Format" Style="{StaticResource FieldLabel}" />
+            <ComboBox ItemsSource="{Binding Formats}" SelectedValuePath="Value" SelectedValue="{Binding Format}"
+                      ItemContainerStyle="{StaticResource ChoiceItem}" HorizontalAlignment="Stretch" AutomationProperties.Name="Format" />
+        </StackPanel>
+        <StackPanel Grid.Row="0" Grid.Column="2">
+            <TextBlock Text="Sample rate" Style="{StaticResource FieldLabel}" />
+            <ComboBox ItemsSource="{Binding SampleRates}" SelectedValuePath="Value" SelectedValue="{Binding SampleRate}"
+                      HorizontalAlignment="Stretch" AutomationProperties.Name="Sample rate" />
+        </StackPanel>
+        <StackPanel Grid.Row="2" Grid.Column="0">
+            <TextBlock Text="Bitrate" Style="{StaticResource FieldLabel}"
+                       Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
+            <ComboBox ItemsSource="{Binding Bitrates}" SelectedValuePath="Value" SelectedValue="{Binding BitrateKbps}"
+                      HorizontalAlignment="Stretch" AutomationProperties.Name="Bitrate"
+                      Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
+            <TextBlock Text="Bit depth" Style="{StaticResource FieldLabel}"
+                       Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
+            <ComboBox ItemsSource="{Binding BitDepths}" SelectedValuePath="Value" SelectedValue="{Binding BitDepth}"
+                      HorizontalAlignment="Stretch" AutomationProperties.Name="Bit depth"
+                      Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
+        </StackPanel>
+        <StackPanel Grid.Row="2" Grid.Column="2">
+            <TextBlock Text="Channels" Style="{StaticResource FieldLabel}" />
+            <ComboBox ItemsSource="{Binding ChannelChoices}" SelectedValuePath="Value" SelectedValue="{Binding Channels}"
+                      HorizontalAlignment="Stretch" AutomationProperties.Name="Channels" />
+        </StackPanel>
+    </Grid>
+</UserControl>

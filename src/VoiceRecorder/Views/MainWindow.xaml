@@ -9,12 +9,6 @@
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
 
     <Window.Resources>
-        <Style x:Key="ChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
-            <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
-            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
-        </Style>
-
         <!-- Two-line rows for the input selector. -->
         <DataTemplate x:Key="InputItemTemplate" DataType="{x:Type vm:InputItem}">
             <StackPanel Margin="0,1">
@@ -329,45 +323,9 @@
                         <TextBlock Text="{Binding ResolvedNameText}" Style="{StaticResource Note}" Margin="0,4,0,0"
                                    Visibility="{Binding ResolvedNameText, Converter={StaticResource Present}}" />
 
-                        <Grid Margin="0,12,0,0" IsEnabled="{Binding IsEditable}">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="8" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="8" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <StackPanel Grid.Row="0" Grid.Column="0">
-                                <TextBlock Text="Format" Style="{StaticResource FieldLabel}" />
-                                <ComboBox ItemsSource="{Binding Formats}" SelectedValuePath="Value" SelectedValue="{Binding Format}"
-                                          ItemContainerStyle="{StaticResource ChoiceItem}" HorizontalAlignment="Stretch" AutomationProperties.Name="Format" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="0" Grid.Column="2">
-                                <TextBlock Text="Sample rate" Style="{StaticResource FieldLabel}" />
-                                <ComboBox ItemsSource="{Binding SampleRates}" SelectedValuePath="Value" SelectedValue="{Binding SampleRate}"
-                                          HorizontalAlignment="Stretch" AutomationProperties.Name="Sample rate" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="2" Grid.Column="0">
-                                <TextBlock Text="Bitrate" Style="{StaticResource FieldLabel}"
-                                           Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
-                                <ComboBox ItemsSource="{Binding Bitrates}" SelectedValuePath="Value" SelectedValue="{Binding BitrateKbps}"
-                                          HorizontalAlignment="Stretch" AutomationProperties.Name="Bitrate"
-                                          Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
-                                <TextBlock Text="Bit depth" Style="{StaticResource FieldLabel}"
-                                           Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
-                                <ComboBox ItemsSource="{Binding BitDepths}" SelectedValuePath="Value" SelectedValue="{Binding BitDepth}"
-                                          HorizontalAlignment="Stretch" AutomationProperties.Name="Bit depth"
-                                          Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="2" Grid.Column="2">
-                                <TextBlock Text="Channels" Style="{StaticResource FieldLabel}" />
-                                <ComboBox ItemsSource="{Binding ChannelChoices}" SelectedValuePath="Value" SelectedValue="{Binding Channels}"
-                                          HorizontalAlignment="Stretch" AutomationProperties.Name="Channels" />
-                            </StackPanel>
-                        </Grid>
+                        <Border Margin="0,12,0,0" IsEnabled="{Binding IsEditable}">
+                            <c:FormatPickerView DataContext="{Binding Picker}" />
+                        </Border>
 
                         <!-- Advice about the input -->
                         <StackPanel Margin="0,8,0,0" Visibility="{Binding RateWarning, Converter={StaticResource Present}}">

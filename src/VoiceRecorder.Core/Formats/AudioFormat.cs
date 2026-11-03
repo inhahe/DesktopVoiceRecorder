@@ -47,8 +47,4 @@ public static class AudioFormats
     /// </summary>
     public static AudioFormat? FromId(string? id) =>
         All.Cast<AudioFormat?>().FirstOrDefault(f => f!.Value.Id() == id);
-
-    /// <summary>The format whose extension <paramref name="extension"/> is (with or without the dot), if any.</summary>
-    public static AudioFormat? FromExtension(string extension) =>
-        FromId(extension.TrimStart('.').ToLowerInvariant());
 }

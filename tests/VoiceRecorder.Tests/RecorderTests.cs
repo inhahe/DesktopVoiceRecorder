@@ -424,7 +424,7 @@ public class RecorderTests : IDisposable
         _backend.Live!.Push(480, 0.25f);
         WaitForFrames(480);
         Assert.Equal(0.25f * 1.995f, _encoders[0].LastSample, 2);
-        Assert.Equal(0, _recorder.ClippedSamples);
+        Assert.False(_recorder.IsClipping);
 
         _recorder.GainDb = 24;
         _backend.Live.Push(480, 0.25f);
@@ -458,10 +458,10 @@ public class RecorderTests : IDisposable
         _recorder.StartMonitoring(48000, 1);
         _backend.SetInputs(Webcam);
         Pump();
-        Assert.True(_recorder.MonitorWaitingForInput);
+        Assert.Null(_recorder.CapturingFrom); // waiting for it
         _backend.SetInputs(Webcam, Mic);
         Pump();
-        Assert.False(_recorder.MonitorWaitingForInput);
+        Assert.NotNull(_recorder.CapturingFrom);
         Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
     }
 
@@ -476,6 +476,52 @@ public class RecorderTests : IDisposable
         Assert.True(_encoders[0].Aborted);
         Assert.False(File.Exists(path));
         Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+
+    [Fact]
+    public void Choosing_the_same_attached_input_again_retries_a_failed_reopen()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.FailNextOpen = new IOException("Microphone (USB Audio CODEC) is being used exclusively by another app.");
+        _backend.Live!.Lose(); // the stream dies, and the reopen fails although the device is still listed
+        Pump();
+        Assert.True(_recorder.PausedForInput);
+        Assert.Contains("exclusively", _recorder.InputProblem);
+
+        _recorder.Input = InputSelection.Of(Mic); // the same input, chosen again from the prompt
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void Stay_paused_keeps_the_take_paused_when_the_input_returns()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.True(_recorder.PausedForInput);
+
+        _recorder.HoldPause();
+        Assert.True(_recorder.IsPaused);
+        Assert.False(_recorder.PausedForInput);
+        _backend.SetInputs(Webcam, Mic);
+        Pump();
+        Assert.True(_recorder.IsPaused); // not resumed behind the user's back
+        Assert.Null(_backend.Live);
+
+        Assert.True(_recorder.Resume());
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void A_take_stopped_before_any_audio_keeps_no_file_and_reports_no_error()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        var report = Stop();
+        Assert.Null(report.File);
+        Assert.Null(report.Error);
+        Assert.True(_encoders[0].Aborted);
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

@@ -97,13 +97,22 @@ public partial class App : Application
         e.Handled = true;
     }
 
-    /// <summary>The process is about to die: save what has been recorded before it does.</summary>
+    /// <summary>
+    /// The process is about to die: save what has been recorded before it does. This runs on the
+    /// faulting worker thread (UI exceptions are handled above), and the recorder belongs to the UI
+    /// thread, so the save is handed to it. Only if the UI thread doesn't take it within a few seconds
+    /// (it may be the thing that is stuck) is it done here, as the last chance to finish the file.
+    /// </summary>
     private void OnFatalException(object sender, UnhandledExceptionEventArgs e)
     {
         AppLog.Error("Fatal exception", e.ExceptionObject as Exception);
+        if (_vm is not { } vm) return;
         try
         {
-            _vm?.SaveNow();
+            var op = Dispatcher.BeginInvoke(vm.SaveNow, DispatcherPriority.Send);
+            if (op.Wait(TimeSpan.FromSeconds(5)) == DispatcherOperationStatus.Completed) return;
+            op.Abort();
+            vm.SaveNow();
         }
         catch (Exception ex)
         {

@@ -16,8 +16,8 @@ namespace VoiceRecorder.App.ViewModels;
 /// every take made sense; on a desktop the same choices sit in the window, always visible. They
 /// start from the defaults in Settings and stay as set until changed or reset, so several takes in
 /// a row keep their format; "Reset to defaults" and "Make these the defaults" say which is which.</para>
-/// <para>Every format change snaps the rate, channels and bitrate to what the new format's encoder
-/// accepts (<see cref="FormatCapabilities.Resolve"/>) rather than failing at start.</para>
+/// <para>While a take is in progress the panel describes it and is locked; Settings changes made
+/// meanwhile reach it when the take ends.</para>
 /// </remarks>
 public sealed class SetupViewModel : ViewModelBase
 {
@@ -25,28 +25,34 @@ public sealed class SetupViewModel : ViewModelBase
     private readonly EncoderCatalog _catalog;
     private readonly Func<IReadOnlyList<InputOption>> _inputs;
     private readonly Func<InputSelection> _selection;
-    private AudioFormatSpec _spec;
+    private readonly Func<DateTime> _now;
     private string _baseName = "";
+    private string? _autoName;
+    private string? _freshChoice;
+    private IReadOnlyList<NameChoice> _nameChoices = [];
     private bool _isLocked;
     private string? _lockedFileName;
     private long _freeBytes;
+    private AudioFormatSpec? _defaultsBeforeLock;
 
-    public SetupViewModel(AppSettings settings, EncoderCatalog catalog, Func<IReadOnlyList<InputOption>> inputs, Func<InputSelection> selection)
+    /// <param name="inputs">The attached devices, for the advice about the input.</param>
+    /// <param name="selection">The chosen input.</param>
+    /// <param name="now">The clock timestamp names are made from.</param>
+    public SetupViewModel(AppSettings settings, EncoderCatalog catalog, Func<IReadOnlyList<InputOption>> inputs,
+        Func<InputSelection> selection, Func<DateTime>? now = null)
     {
         _settings = settings;
         _catalog = catalog;
         _inputs = inputs;
         _selection = selection;
-        _spec = settings.DefaultSpec(catalog);
-        _baseName = FileNaming.StartingBaseName(settings.ReuseLastFilename, settings.RecentBaseNames, settings.FilenamePattern, DateTime.Now);
-        Formats = AudioFormats.All.Select(f =>
-        {
-            var caps = catalog.For(f);
-            return new Choice<AudioFormat>(f, f.DisplayName(), caps.IsAvailable, caps.UnavailableReason);
-        }).ToList();
-        FixRateCommand = new RelayCommand(FixRate, () => RateWarningFix is not null);
-        ResetToDefaultsCommand = new RelayCommand(ResetToDefaults, () => DiffersFromDefaults && !IsLocked);
+        _now = now ?? (() => DateTime.Now);
+        Picker = new FormatPickerViewModel(catalog, settings.DefaultSpec(catalog));
+        Picker.SpecChanged += OnSpecChanged;
+        FixRateCommand = new RelayCommand(FixRate, () => RateWarningFix is not null && !IsLocked);
+        ResetToDefaultsCommand = new RelayCommand(() => Picker.Spec = _settings.DefaultSpec(_catalog), () => CanResetToDefaults);
         MakeDefaultsCommand = new RelayCommand(MakeDefaults, () => DiffersFromDefaults);
+        ResetName();
+        RefreshAutoName();
         RefreshStorage();
     }
 
@@ -57,7 +63,10 @@ public sealed class SetupViewModel : ViewModelBase
         get => _baseName;
         set
         {
-            if (Set(ref _baseName, value)) RaiseNameDerived();
+            if (!Set(ref _baseName, value)) return;
+            // Picking the ▾ list's fresh timestamp makes it a timestamp name again.
+            if (value == _freshChoice) _autoName = value;
+            RaiseNameDerived();
         }
     }
 
@@ -78,104 +87,80 @@ public sealed class SetupViewModel : ViewModelBase
     }
 
     /// <summary>The ▾ list: a fresh timestamp, then the remembered names.</summary>
-    public IReadOnlyList<NameChoice> NameChoices
+    public IReadOnlyList<NameChoice> NameChoices => _nameChoices;
+
+    private string FreshName() => FileNaming.SuggestedBaseName(_settings.FilenamePattern, _now());
+
+    /// <summary>
+    /// True while the name box holds a timestamp the app made and nobody has typed over. Such a
+    /// name stands for "now", so it is renewed rather than kept: a take started hours after the
+    /// panel was reset is named for when it started.
+    /// </summary>
+    private bool NameIsTimestamp => _autoName is not null && BaseName == _autoName;
+
+    /// <summary>The name box starts over: the previous recording's name when reuse is on, else a fresh timestamp.</summary>
+    private void ResetName()
     {
-        get
+        var recent = _settings.RecentBaseNames;
+        if (_settings.ReuseLastFilename && recent.Count > 0)
         {
-            var fresh = FileNaming.SuggestedBaseName(_settings.FilenamePattern, DateTime.Now);
-            return [new NameChoice($"New timestamp ({fresh})", fresh, IsFresh: true),
-                .. _settings.RecentBaseNames.Select(n => new NameChoice(n, n))];
+            _autoName = null;
+            BaseName = recent[0];
         }
+        else
+        {
+            _autoName = FreshName();
+            BaseName = _autoName;
+        }
+    }
+
+    /// <summary>
+    /// Brings timestamps up to date: an untouched timestamp name, and the ▾ list's fresh entry.
+    /// Called when the list opens and when the window is brought back to the front.
+    /// </summary>
+    public void RefreshAutoName()
+    {
+        var fresh = FreshName();
+        if (!IsLocked && NameIsTimestamp)
+        {
+            _autoName = fresh;
+            BaseName = fresh;
+        }
+        _freshChoice = fresh;
+        _nameChoices = [new NameChoice($"New timestamp ({fresh})", fresh, IsFresh: true),
+            .. _settings.RecentBaseNames.Select(n => new NameChoice(n, n))];
+        Raise(nameof(NameChoices));
+    }
+
+    /// <summary>The base name to record under now; an untouched timestamp is renewed to this moment first.</summary>
+    public string NameForTake()
+    {
+        if (NameIsTimestamp)
+        {
+            _autoName = FreshName();
+            BaseName = _autoName;
+        }
+        return BaseName.Trim();
     }
 
     // --- the format ------------------------------------------------------------------
 
-    public AudioFormatSpec Spec
+    public FormatPickerViewModel Picker { get; }
+
+    public AudioFormatSpec Spec => Picker.Spec;
+
+    private void OnSpecChanged()
     {
-        get => _spec;
-        private set
-        {
-            if (!Set(ref _spec, value)) return;
-            // Lists before values: a ComboBox looks a new value up in its current list.
-            Raise(nameof(SampleRates), nameof(Bitrates), nameof(ChannelChoices), nameof(ShowBitrate), nameof(ShowBitDepth),
-                nameof(Format), nameof(SampleRate), nameof(Channels), nameof(BitrateKbps), nameof(BitDepth),
-                nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
-            RaiseNameDerived();
-            RaiseAdvice();
-            RaiseStorage();
-            RelayCommand.Refresh();
-        }
-    }
-
-    public IReadOnlyList<Choice<AudioFormat>> Formats { get; }
-
-    public AudioFormat Format
-    {
-        get => _spec.Format;
-        set
-        {
-            if (value == _spec.Format || !_catalog.For(value).IsAvailable) return;
-            Spec = _catalog.For(value).Resolve(_spec with { Format = value });
-        }
-    }
-
-    private FormatCapabilities Caps => _catalog.For(_spec.Format);
-
-    public IReadOnlyList<Choice<int>> SampleRates =>
-        Caps.SampleRates(_spec.Channels).Select(r => new Choice<int>(r, AudioFormatSpec.HzLabel(r))).ToList();
-
-    public int SampleRate
-    {
-        get => _spec.SampleRate;
-        set
-        {
-            if (value != 0 && value != _spec.SampleRate) Spec = Caps.Resolve(_spec with { SampleRate = value });
-        }
-    }
-
-    public IReadOnlyList<Choice<int>> ChannelChoices =>
-        Caps.ChannelCounts().Select(c => new Choice<int>(c, c == 1 ? "Mono" : c == 2 ? "Stereo" : $"{c} channels")).ToList();
-
-    public int Channels
-    {
-        get => _spec.Channels;
-        set
-        {
-            if (value != 0 && value != _spec.Channels) Spec = Caps.Resolve(_spec with { Channels = value });
-        }
-    }
-
-    public bool ShowBitrate => _spec.Format.IsCompressed();
-
-    public IReadOnlyList<Choice<int>> Bitrates =>
-        Caps.Bitrates(_spec.SampleRate, _spec.Channels).Select(b => new Choice<int>(b, $"{b} kbps")).ToList();
-
-    public int BitrateKbps
-    {
-        get => _spec.BitrateKbps;
-        set
-        {
-            if (value != 0 && value != _spec.BitrateKbps) Spec = Caps.Resolve(_spec with { BitrateKbps = value });
-        }
-    }
-
-    public bool ShowBitDepth => _spec.Format == AudioFormat.Wav;
-
-    public IReadOnlyList<Choice<int>> BitDepths { get; } =
-        AudioFormatSpec.WavBitDepths.Select(b => new Choice<int>(b, $"{b}-bit")).ToList();
-
-    public int BitDepth
-    {
-        get => _spec.BitDepth;
-        set
-        {
-            if (value != 0 && value != _spec.BitDepth) Spec = Caps.Resolve(_spec with { BitDepth = value });
-        }
+        Raise(nameof(Spec), nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
+        RaiseNameDerived();
+        RaiseAdvice();
+        RaiseStorage();
+        RelayCommand.Refresh();
     }
 
     // --- defaults ----------------------------------------------------------------------
 
-    public bool DiffersFromDefaults => Normalised(_spec) != Normalised(_settings.DefaultSpec(_catalog));
+    public bool DiffersFromDefaults => Normalised(Spec) != Normalised(_settings.DefaultSpec(_catalog));
 
     /// <summary>"Reset to defaults" only means something while the panel can be edited.</summary>
     public bool CanResetToDefaults => DiffersFromDefaults && !IsLocked;
@@ -195,29 +180,46 @@ public sealed class SetupViewModel : ViewModelBase
 
     public RelayCommand MakeDefaultsCommand { get; }
 
-    private void ResetToDefaults() => Spec = _settings.DefaultSpec(_catalog);
-
     private void MakeDefaults()
     {
-        _settings.SetDefaults(_spec);
+        _settings.SetDefaults(Spec);
         DefaultsChanged?.Invoke();
-        Raise(nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
-        RelayCommand.Refresh();
+        RaiseDefaults();
     }
 
     /// <summary>The defaults were changed from here; the owner saves the settings.</summary>
     public event Action? DefaultsChanged;
 
     /// <summary>
-    /// Settings changed elsewhere (the Settings window). A panel that was showing the old defaults
-    /// follows the new ones; one the user had changed keeps its choices, made valid again.
+    /// Settings changed elsewhere (the Settings window); <paramref name="oldDefaults"/> is what the
+    /// defaults were. A panel that was showing the old defaults follows the new ones; one the user
+    /// had changed keeps its choices. During a take the panel describes the take, so the change
+    /// waits for it to end.
     /// </summary>
     public void OnSettingsChanged(AudioFormatSpec oldDefaults)
     {
-        Spec = Normalised(_spec) == Normalised(oldDefaults) ? _settings.DefaultSpec(_catalog) : _catalog.For(_spec.Format).Resolve(_spec);
-        Raise(nameof(NameChoices), nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
+        if (IsLocked)
+        {
+            _defaultsBeforeLock ??= oldDefaults;
+            RaiseDefaults();
+            return;
+        }
+        ApplySettings(oldDefaults);
+    }
+
+    private void ApplySettings(AudioFormatSpec oldDefaults)
+    {
+        Picker.Spec = Normalised(Spec) == Normalised(oldDefaults) ? _settings.DefaultSpec(_catalog) : Spec;
+        RefreshAutoName(); // the pattern may have changed
+        RaiseDefaults();
         RaiseNameDerived();
         RefreshStorage();
+    }
+
+    private void RaiseDefaults()
+    {
+        Raise(nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
+        RelayCommand.Refresh();
     }
 
     // --- advice about the input --------------------------------------------------------------
@@ -225,38 +227,38 @@ public sealed class SetupViewModel : ViewModelBase
     /// <summary>The device a take started now would capture from.</summary>
     private InputOption? EffectiveInput => InputDevices.Effective(_inputs(), _selection());
 
+    private InputDevices.RateAdvice? Advice => InputDevices.RateAdviceFor(EffectiveInput, Spec.SampleRate, Picker.AcceptedRates);
+
     /// <summary>The red warning: upsampling, or a resample for no real saving. Null when there's nothing to say.</summary>
     public string? RateWarning
     {
         get
         {
             var device = EffectiveInput;
-            var advice = InputDevices.RateAdviceFor(device, _spec.SampleRate, Caps.SampleRates(_spec.Channels));
-            if (advice is null || device is null) return null;
-            var runs = $"{device.Name} runs at {AudioFormatSpec.HzLabel(advice.DeviceRate)}";
-            var why = _spec.SampleRate > advice.DeviceRate
-                ? $"so {AudioFormatSpec.HzLabel(_spec.SampleRate)} would be upsampled: a bigger file with nothing more in it."
-                : $"so {AudioFormatSpec.HzLabel(_spec.SampleRate)} costs a resample for almost no saving.";
+            if (Advice is not { } advice || device is null) return null;
+            var rate = AudioFormatSpec.HzLabel(Spec.SampleRate);
+            var why = Spec.SampleRate > advice.DeviceRate
+                ? $"so {rate} would be upsampled: a bigger file with nothing more in it."
+                : $"so {rate} costs a resample for almost no saving.";
             var hardware = advice.HardwareSupportsRequested
-                ? $" Its hardware can run at {AudioFormatSpec.HzLabel(_spec.SampleRate)}: set that as its format in Sound settings."
+                ? $" Its hardware can run at {rate}: set that as its format in Sound settings."
                 : "";
-            return $"{runs}, {why}{hardware}";
+            return $"{device.Name} runs at {AudioFormatSpec.HzLabel(advice.DeviceRate)}, {why}{hardware}";
         }
     }
 
     /// <summary>The rate the warning's fix would switch to, or null when the format can't encode it.</summary>
-    public int? RateWarningFix => InputDevices.RateAdviceFor(EffectiveInput, _spec.SampleRate, Caps.SampleRates(_spec.Channels))?.Suggested;
+    public int? RateWarningFix => Advice?.Suggested;
 
     public string? RateWarningFixText => RateWarningFix is { } r ? $"Record at {AudioFormatSpec.HzLabel(r)} instead" : null;
 
-    public bool RateWarningMentionsSoundSettings =>
-        InputDevices.RateAdviceFor(EffectiveInput, _spec.SampleRate, Caps.SampleRates(_spec.Channels))?.HardwareSupportsRequested == true;
+    public bool RateWarningMentionsSoundSettings => Advice?.HardwareSupportsRequested == true;
 
     public RelayCommand FixRateCommand { get; }
 
     private void FixRate()
     {
-        if (RateWarningFix is { } r) SampleRate = r;
+        if (RateWarningFix is { } r) Picker.SampleRate = r;
     }
 
     /// <summary>The quiet note: a deliberate lower rate, resampled down from the device's own.</summary>
@@ -265,14 +267,14 @@ public sealed class SetupViewModel : ViewModelBase
         get
         {
             var device = EffectiveInput;
-            return InputDevices.DownsampleFrom(device, _spec.SampleRate) is { } from && device is not null
-                ? $"{device.Name} captures at {AudioFormatSpec.HzLabel(from)}; this will be resampled down to {AudioFormatSpec.HzLabel(_spec.SampleRate)}."
+            return InputDevices.DownsampleFrom(device, Spec.SampleRate) is { } from && device is not null
+                ? $"{device.Name} captures at {AudioFormatSpec.HzLabel(from)}; this will be resampled down to {AudioFormatSpec.HzLabel(Spec.SampleRate)}."
                 : null;
         }
     }
 
     /// <summary>Stereo asked of a mono microphone.</summary>
-    public string? ChannelNote => InputDevices.StereoFromMono(EffectiveInput, _spec.Channels)
+    public string? ChannelNote => InputDevices.StereoFromMono(EffectiveInput, Spec.Channels)
         ? $"{EffectiveInput!.Name} is a mono microphone, so both stereo channels will carry the same sound at twice the size."
         : null;
 
@@ -290,14 +292,9 @@ public sealed class SetupViewModel : ViewModelBase
 
     public string Folder => _settings.EffectiveSaveDirectory;
 
-    public string StorageText
-    {
-        get
-        {
-            if (_freeBytes <= 0) return "Free space unknown";
-            return $"{StorageInfo.FormatDuration(StorageInfo.AvailableSeconds(_freeBytes, _spec))} of audio fits ({StorageInfo.FormatBytes(_freeBytes)} free)";
-        }
-    }
+    public string StorageText => _freeBytes <= 0
+        ? "Free space unknown"
+        : $"{StorageInfo.FormatDuration(StorageInfo.AvailableSeconds(_freeBytes, Spec))} of audio fits ({StorageInfo.FormatBytes(_freeBytes)} free)";
 
     /// <summary>Re-reads the free space (cheap, but not free: it's a system call). Call every few seconds.</summary>
     public void RefreshStorage()
@@ -339,13 +336,18 @@ public sealed class SetupViewModel : ViewModelBase
         RelayCommand.Refresh();
     }
 
-    /// <summary>A take ended: start the next one's name afresh (the previous name again, when reuse is on).</summary>
+    /// <summary>A take ended: settings changed meanwhile apply, and the next name starts afresh.</summary>
     public void Unlock()
     {
         _lockedFileName = null;
         IsLocked = false;
-        BaseName = FileNaming.StartingBaseName(_settings.ReuseLastFilename, _settings.RecentBaseNames, _settings.FilenamePattern, DateTime.Now);
-        Raise(nameof(NameChoices));
+        if (_defaultsBeforeLock is { } old)
+        {
+            _defaultsBeforeLock = null;
+            ApplySettings(old);
+        }
+        ResetName();
+        RefreshAutoName();
         RaiseNameDerived();
         RefreshStorage();
         RelayCommand.Refresh();

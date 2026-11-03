@@ -17,8 +17,17 @@ public sealed class SpectrumAnalyzer
     /// <summary>Dynamic range shown, in dB below full scale.</summary>
     private const float DbFloor = 70f;
 
-    /// <summary>Per-update decay of a band that isn't rising: fast attack, slow fall.</summary>
-    private const float Decay = 0.85f;
+    /// <summary>
+    /// Spectra computed per second of audio, whatever the sample rate and however the audio is cut
+    /// into buffers, so the bars move at the same speed everywhere.
+    /// </summary>
+    public const int UpdatesPerSecond = 60;
+
+    /// <summary>A band that stops rising falls to 1% in this long: fast attack, slower fall.</summary>
+    private const float FallSeconds = 0.3f;
+
+    /// <summary>Per-update decay that makes <see cref="FallSeconds"/> hold.</summary>
+    private static readonly float Decay = MathF.Pow(0.01f, 1f / (FallSeconds * UpdatesPerSecond));
 
     private readonly int _bandCount;
     private readonly float[] _window = new float[FftSize];
@@ -30,6 +39,7 @@ public sealed class SpectrumAnalyzer
     private int _ringPos;
     private int _filled;
     private int _sinceLastFft;
+    private int _hop = 48000 / UpdatesPerSecond;
     private volatile float[] _bands;
 
     /// <param name="bandCount">How many bars to produce.</param>
@@ -78,9 +88,9 @@ public sealed class SpectrumAnalyzer
     }
 
     /// <summary>
-    /// Feeds interleaved samples. Channels are mixed down to mono. A new spectrum is computed at
-    /// most once per <see cref="FftSize"/>/4 frames, which keeps the cost bounded however small the
-    /// buffers are.
+    /// Feeds interleaved samples. Channels are mixed down to mono. A spectrum is computed every
+    /// 1/<see cref="UpdatesPerSecond"/> s of audio, inside the buffer when it is longer than that,
+    /// so neither the buffer size nor the sample rate changes how fast the bars rise and fall.
     /// </summary>
     public void Push(ReadOnlySpan<float> interleaved, int channels)
     {
@@ -91,12 +101,11 @@ public sealed class SpectrumAnalyzer
             _ring[_ringPos] = acc / channels;
             _ringPos = (_ringPos + 1) % FftSize;
             if (_filled < FftSize) _filled++;
-            _sinceLastFft++;
-        }
-        if (_filled >= FftSize && _sinceLastFft >= FftSize / 4)
-        {
-            _sinceLastFft = 0;
-            ComputeBands();
+            if (++_sinceLastFft >= _hop && _filled >= FftSize)
+            {
+                _sinceLastFft = 0;
+                ComputeBands();
+            }
         }
     }
 
@@ -126,15 +135,17 @@ public sealed class SpectrumAnalyzer
             var norm = Math.Clamp((db + DbFloor) / DbFloor, 0f, 1f);
             // Never below the current reading: a steady tone that reads a hair lower than last time
             // (the FFT's phase wobble) must not drop the bar by a whole decay step.
-            _smoothed[b] = Math.Max(norm, _smoothed[b] * Decay);
+            _smoothed[b] = float.IsNaN(norm) ? _smoothed[b] * Decay : Math.Max(norm, _smoothed[b] * Decay);
             output[b] = _smoothed[b];
         }
         _bands = output;
     }
 
     /// <summary>Clears the meter, e.g. when capture pauses or stops.</summary>
-    public void Reset()
+    /// <param name="sampleRate">The rate of the audio that will be pushed from now on, when it changes.</param>
+    public void Reset(int? sampleRate = null)
     {
+        if (sampleRate is > 0) _hop = Math.Max(1, sampleRate.Value / UpdatesPerSecond);
         _ringPos = 0;
         _filled = 0;
         _sinceLastFft = 0;

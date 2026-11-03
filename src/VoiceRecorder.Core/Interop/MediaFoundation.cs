@@ -181,8 +181,12 @@ internal static class MF
     private const int MfVersion = 0x00020070; // MF_SDK_VERSION << 16 | MF_API_VERSION
     private const int MfStartupNoSocket = 1;
 
-    /// <summary>MFT_ENUM_FLAG_ALL without MFT_ENUM_FLAG_FIELDOFUSE, as Microsoft's samples enumerate encoders.</summary>
-    public const int EncoderEnumFlags = 0x3F & ~0x10;
+    /// <summary>
+    /// MFT_ENUM_FLAG_ALL (0x3F) without MFT_ENUM_FLAG_FIELDOFUSE (0x08), plus
+    /// MFT_ENUM_FLAG_SORTANDFILTER (0x40), as Microsoft's transcoding samples enumerate encoders.
+    /// Field-of-use encoders need an unlock this app never performs, so their types mustn't be offered.
+    /// </summary>
+    public const int EncoderEnumFlags = (0x3F & ~0x08) | 0x40;
 
     private static readonly object StartLock = new();
     private static bool _started;

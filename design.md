@@ -82,9 +82,18 @@ visible while recording and between takes.
   "Make these the defaults" appear only when it differs from them. A Settings change moves a panel
   that was still showing the old defaults; one you had changed keeps its choices, made valid again.
 - **Locked while recording.** It then describes the take in progress ("This recording", "Recording
-  to …") rather than the next one, and unlocks with the next starting name when the take ends.
+  to …") rather than the next one, and unlocks with the next starting name when the take ends. A
+  Settings change made during the take waits until then (`OnSettingsChanged` while `IsLocked`), so
+  the panel never shows a format other than the one being written.
+- **One format picker, two places.** `FormatPickerViewModel` (with `FormatPickerView`) is the
+  format, rate, bitrate-or-bit-depth and channel pickers over one spec, every change resolved
+  through `FormatCapabilities.Resolve`. The panel and the Settings window's defaults both use it.
 - **Lists before values.** When the spec changes, the rate and bitrate lists are raised before the
   selected values, because a ComboBox looks a new value up in its current list.
+- **A timestamp name means "now".** While the name box holds a timestamp the app made and nobody
+  has typed over (or the ▾ list's fresh entry), it is renewed when a take starts (`NameForTake`),
+  when the window comes back to the front, and when the list opens. Otherwise a take started hours
+  after the panel was reset would carry the reset's time. A typed or remembered name is kept as is.
 
 ## Filename model
 
@@ -110,6 +119,10 @@ Settings, and the defaults as loaded.
 | Opus | `OggOpusEncoder` (Concentus) | 8/12/16/24/48 kHz, the only rates Opus encodes; any offered bitrate. |
 | M4A | `MediaFoundationEncoder` | Enumerated from Windows' AAC encoder, filtered. |
 | WMA | `MediaFoundationEncoder` | Enumerated from Windows' WMA encoder, filtered. |
+
+**The enumeration asks for usable encoders only**: `MFT_ENUM_FLAG_ALL` without `FIELDOFUSE`
+(encoders that need an unlock this app never performs), sorted and filtered, as Microsoft's
+transcoding samples do.
 
 **The enumeration is filtered, because the encoders list more than a recorder should**
 (`MediaFoundationTypes.IsOffered`). Windows 11's AAC encoder enumerates 279 types, among them ADTS
@@ -196,9 +209,17 @@ every point where a recording can begin or carry on.
   of reopening is treated as gone, so a flaky device pauses and asks instead of looping.
 - **Resume asks as well.** `Resume` returns false while the input is missing and turns the pause
   into one that waits for it, so the banner appears and a reconnect finishes the resume.
-- **The banner mirrors the recorder.** It is up exactly while `PausedForInput` is set, unless the
-  user chose "Stay paused"; pressing Resume raises it again. When the window isn't in front, its
-  taskbar button flashes and Windows' alert sound plays, and the taskbar badge turns to a warning.
+- **Choosing the same input again retries.** A device can be attached and still fail to open
+  (another app holding it exclusively, or the flaky-device limit). Nothing about the device list
+  changes then, so nothing would retry by itself: setting `Input` to the same value while paused for
+  the input runs `SyncInput` again, and the banner offers that device for exactly this. The banner's
+  wording says "stopped working (…)" rather than "disconnected" in that case.
+- **The banner mirrors the recorder.** It is up exactly while `PausedForInput` is set. "Stay
+  paused" calls `HoldPause`, which turns the pause into the user's own: the input coming back no
+  longer resumes the take (it might have been plugged in for something else), only Resume does.
+  When the window isn't in front, its taskbar button flashes and Windows' alert sound plays, and
+  the taskbar badge turns to a warning. (The Android app's "Stay paused" only hides its prompt; a
+  reconnect still resumes there.)
 - **Monitoring follows the same rules,** but simply waits for a missing input, since there is no
   take to pause.
 
@@ -232,18 +253,25 @@ it runs at, so here it is read, not guessed.
 - `LevelMeter` accumulates each channel's peak on the processing thread; the meter control takes the
   peaks once per frame, so no peak between frames is missed. Bars rise at once and fall at 26 dB/s,
   with a 1.5 s peak hold.
-- `SpectrumAnalyzer`: 2048-point Hann-windowed FFT, 48 log-spaced bands from bin 2, at most one
-  FFT per 512 frames, 70 dB range. Smoothing is `max(new, old × 0.85)`. The Android app's
+- `SpectrumAnalyzer`: 2048-point Hann-windowed FFT, 48 log-spaced bands from bin 2, 70 dB range.
+  It analyses 60 times per second *of audio*, inside a buffer when the buffer is longer, so neither
+  the buffer size nor the sample rate changes how fast the bars move; a band that stops rising falls
+  to 1% in 0.3 s. Smoothing is `max(new, old × decay)`. The Android app's
   `new > old ? new : old × decay` dropped a steady tone by a whole decay step whenever a frame read
   a hair lower; a test of a full-scale tone caught it here.
+- **The meters are cleared on the processing thread,** in order: `ResetMeters` queues a marker
+  behind the audio already captured. Cleared from the UI thread, audio still in the queue would
+  light them again, and the analyzer's arrays would be written by two threads at once.
 - Both meter controls pull from the recorder on `CompositionTarget.Rendering`, and only while there
   is something to draw: when capture stops they ease to zero and unhook.
 
 ## A take keeps what it captured
 
 - **Every take ends through `Takes.End`**, on the processing thread, after the queue drains:
-  whatever was captured is finalised, error or not; only a take that failed before capturing
-  anything is discarded. A failure to finalise never deletes the file. Same rule as the Android app.
+  whatever was captured is finalised, error or not. A take that captured nothing is discarded,
+  error or not: Media Foundation refuses to finalise a file with no samples (which left a broken
+  `.m4a`), and an empty WAV is no use either; the status line says nothing was recorded. A failure
+  to finalise never deletes the file. (The Android app keeps an empty take that ended cleanly.)
 - **What ends a take early:** a capture failure that isn't a lost device, an encoder failure (disk
   full, drive removed), the drive falling below 64 MB free (checked every 2 s, so the file can still
   be finished), Windows ending the session (`OnSessionEnding` → `StopNow`, synchronous), the app
@@ -252,12 +280,13 @@ it runs at, so here it is read, not guessed.
   finalised.
 - **WAV survives being cut off.** The header is complete from the start with its sizes marked
   unknown (0xFFFFFFFF, read by ffmpeg and libsndfile as "to the end of the file") and is rewritten
-  with the true sizes about once a second, with the file flushed each time; a reader that trusts the
-  sizes then loses at most the last second. A `JUNK` chunk reserves room for `ds64`, so a file past
+  with the true sizes about once a second, with the file flushed to disk each time
+  (`FlushFileBuffers`, not just to Windows' cache, so a power cut is covered as well as a crash); a
+  reader that trusts the sizes then loses at most the last second. A `JUNK` chunk reserves room for `ds64`, so a file past
   4 GB is rewritten as RF64 in place, header length unchanged. An odd-sized data chunk gets its pad
   byte.
-- **Opus survives too:** a page roughly every second; ffmpeg reads an unfinished stream up to its
-  last page. `Finish` pushes the encoder's lookahead out with silence and sets the final granule to
+- **Opus survives too:** a page roughly every second, flushed to disk; ffmpeg reads an unfinished
+  stream up to its last page. `Finish` pushes the encoder's lookahead out with silence and sets the final granule to
   the exact captured length, so decoders trim the padding (ffmpeg decodes a 48 kHz take to the exact
   sample count).
 - **M4A doesn't**: its index is written at the end. See `known-issues.md`.
@@ -265,10 +294,18 @@ it runs at, so here it is read, not guessed.
 ## The recordings list
 
 `RecordingsViewModel` lists the save folder's audio files, watches it with a `FileSystemWatcher`
-(debounced 300 ms), and keeps unchanged items so the selection survives a refresh. Lengths are read
-in the background (`RecordingInfo`: WAV and Ogg Opus parsed directly, everything else through Media
-Foundation) and cached by path, size and time. The file being recorded shows "Recording…" and isn't
-probed. Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`).
+(debounced 300 ms), and keeps unchanged items so the selection survives a refresh. The take being
+recorded changes every second, so the watcher ignores changes to it and its size is updated from the
+recorder's own tick instead of by re-listing the folder each second. Lengths are read in the
+background (`RecordingInfo`: WAV and Ogg Opus parsed directly, everything else through Media
+Foundation) and cached by path, size and time; any file can sit in the folder, so reading one never
+throws (it reads as unknown), and the last Ogg page is only trusted when its CRC checks out. The file
+being recorded shows "Recording…" and isn't probed.
+
+Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`). The app asks first, so
+Windows' own confirmation is off, but not its warning for a file that can't be recycled
+(`FOF_WANTNUKEWARNING`): without it, a file on a network share or a drive with no Recycle Bin would
+be destroyed without a word.
 
 ## Testing
 
@@ -278,10 +315,12 @@ probed. Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`).
 |---|---|
 | `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
 | `RecordingInfoTests` | Reading lengths, including an unfinished WAV. |
-| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, failures keeping the take, low disk, gain and clipping, monitoring. |
+| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, low disk, gain and clipping, monitoring. |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
+| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection. |
-| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer and FFT, the level meter. |
+| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (including its timing being independent of buffer size and rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the
 encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be

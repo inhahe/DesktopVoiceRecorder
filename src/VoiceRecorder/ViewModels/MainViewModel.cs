@@ -72,7 +72,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private InputItem? _selectedInput;
     private PromptKind _prompt;
     private Action? _promptThen;
-    private bool _promptDeclined;
     private string? _statusMessage;
     private string? _statusFile;
     private bool _statusIsError;
@@ -254,10 +253,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 return _recorder.Input.IsAutomatic
                     ? "No microphone is connected. Plug one in to record."
                     : $"{name} isn't connected. Plug it in, or choose another input to record from.";
-            var detail = _recorder.InputProblem is { } p ? $" ({p})" : "";
+            // Attached but unusable (taken exclusively by another app, say, or dropping out
+            // repeatedly): plugging it in isn't the remedy, and choosing it again retries.
+            if (!InputMissing && _recorder.InputProblem is { } problem)
+                return $"{name} stopped working ({problem}), so recording is paused. Choose it below to try again, or choose another input.";
             return _recorder.Input.IsAutomatic
-                ? $"The microphone was disconnected{detail}, so recording is paused. It carries on when one is connected."
-                : $"{name} was disconnected{detail}, so recording is paused. Plug it back in to carry on, or choose another input.";
+                ? "The microphone was disconnected, so recording is paused. It carries on when one is connected."
+                : $"{name} was disconnected, so recording is paused. Plug it back in to carry on, or choose another input.";
         }
     }
 
@@ -280,17 +282,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Keeps the prompt in step with the recorder and the devices: raises it when the recorder has
-    /// paused for a lost input (unless the user said "Stay paused" to this loss), takes it down once
-    /// it no longer applies, and carries on with an interrupted Record once the input is there.
+    /// Keeps the prompt in step with the recorder and the devices: raises it whenever the recorder
+    /// is paused for its input, takes it down once it no longer applies, and carries on with an
+    /// interrupted Record once the input is there.
     /// </summary>
     private void SyncPrompt()
     {
         var waiting = _recorder.PausedForInput;
-        if (!waiting) _promptDeclined = false;
         switch (_prompt)
         {
-            case PromptKind.None when waiting && !_promptDeclined:
+            case PromptKind.None when waiting:
                 _prompt = PromptKind.DuringRecording;
                 _view?.Attention();
                 break;
@@ -317,10 +318,15 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         then?.Invoke();
     }
 
+    /// <summary>
+    /// Cancel before recording; "Stay paused" during one, which makes the pause the user's own, so
+    /// the input coming back doesn't resume the take behind their back.
+    /// </summary>
     private void DismissPrompt()
     {
-        if (_prompt == PromptKind.DuringRecording) _promptDeclined = true;
+        var during = _prompt == PromptKind.DuringRecording;
         ClosePrompt();
+        if (during) _recorder.HoldPause();
     }
 
     private void ClosePrompt()
@@ -430,7 +436,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void Begin()
     {
         var spec = Setup.Spec;
-        var baseName = Setup.BaseName.Trim();
+        var baseName = Setup.NameForTake();
         var folder = _settings.EffectiveSaveDirectory;
         string path;
         try
@@ -494,13 +500,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         if (!_recorder.IsRecording) return;
         if (_recorder.IsPaused)
         {
-            // Refused while the chosen input is missing; the recorder then waits for it. Pressing
-            // Resume is a request, so the prompt comes back even if it was waved away before.
-            if (!_recorder.Resume())
-            {
-                _promptDeclined = false;
-                SyncPrompt();
-            }
+            // Refused while the chosen input is missing; the recorder then waits for it, and the
+            // prompt comes up to ask for it.
+            if (!_recorder.Resume()) SyncPrompt();
         }
         else
         {
@@ -530,6 +532,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             var clipped = report.ClippedSamples > 0 ? " — the audio clipped; try a lower gain" : "";
             SetStatus($"Saved {name} ({StorageInfo.FormatClock(report.Duration)}, {size}){clipped}", error: report.ClippedSamples > 0, file: report.File);
         }
+        else
+        {
+            SetStatus("Nothing was recorded, so no file was kept.");
+        }
     }
 
     /// <summary>Finalises a take synchronously: Windows is ending the session, or the app crashed.</summary>
@@ -557,7 +563,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
             try
             {
-                _recorder.StartMonitoring(48000, Setup.Channels);
+                _recorder.StartMonitoring(48000, Setup.Spec.Channels);
             }
             catch (MicrophoneAccessDeniedException e)
             {
@@ -576,7 +582,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public int MeterSampleRate => _recorder.CurrentSpec?.SampleRate ?? 48000;
 
-    public int MeterChannels => _recorder.CurrentSpec?.Channels ?? Setup.Channels;
+    public int MeterChannels => _recorder.CurrentSpec?.Channels ?? Setup.Spec.Channels;
 
     public bool IsClipping
     {
@@ -769,9 +775,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Raise(nameof(WindowTitle));
         if (_ticks++ % 10 == 0)
         {
-            LiveFileText = _recorder.CurrentFile is { } f
-                ? $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(SafeLength(f))}"
-                : null;
+            if (_recorder.CurrentFile is { } f)
+            {
+                var length = SafeLength(f);
+                LiveFileText = $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(length)}";
+                Recordings.UpdateRecordingSize(length);
+            }
+            else
+            {
+                LiveFileText = null;
+            }
         }
         if (_ticks % 50 == 0) Setup.RefreshStorage();
         if (_recorder.State is RecorderState.Idle && !IsClipping) _tick.Stop();

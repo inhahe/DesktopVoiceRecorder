@@ -21,9 +21,6 @@ public sealed class OggPageWriter(Stream output, uint serial)
     private bool _wroteFirstPage;
     private bool _ended;
 
-    /// <summary>Packets waiting in the page being built.</summary>
-    public int PendingPackets { get; private set; }
-
     /// <summary>
     /// Adds a packet to the page being built.
     /// </summary>
@@ -43,7 +40,6 @@ public sealed class OggPageWriter(Stream output, uint serial)
         _segments.Add((byte)(packet.Length % 255));
         _body.Write(packet);
         _granule = granuleAfter;
-        PendingPackets++;
     }
 
     /// <summary>
@@ -79,7 +75,6 @@ public sealed class OggPageWriter(Stream output, uint serial)
         _wroteFirstPage = true;
         _segments.Clear();
         _body.SetLength(0);
-        PendingPackets = 0;
         if (endOfStream) _ended = true;
     }
 

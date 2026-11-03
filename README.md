@@ -17,10 +17,12 @@ for a desktop rather than a phone.
   ones the new format supports rather than failing.
 - **Next recording panel:** the name and format of the next take are always on screen, beside the
   recorder. They start from your defaults (set in **Settings**) and stay as you set them for further
-  takes; **Reset to defaults** and **Make these the defaults** say which is which.
+  takes; **Reset to defaults** and **Make these the defaults** say which is which. Defaults changed
+  during a recording apply once it ends.
 - **File names:** each recording is named before it starts, never after. The panel previews the
   file that will actually be written (*"Will save as Interview_3.m4a"*). A pattern in Settings
-  makes fresh timestamped names (`'Recording_'yyyyMMdd_HHmmss` by default).
+  makes fresh timestamped names (`'Recording_'yyyyMMdd_HHmmss` by default); a timestamp name you
+  haven't edited is the time the recording starts, not the time the window was opened.
 - **File name history (multiple takes):** the app remembers the last 12 names you used. A new
   recording starts with the previous one's name; the **▾** button lists the remembered names and a
   fresh timestamp, and typing offers matching names. Repeated takes never overwrite: they get `_2`,
@@ -34,7 +36,9 @@ for a desktop rather than a phone.
   **Record**, the app says so and asks you to pick one instead of recording from something else;
   plugging it in carries on by itself. If it is unplugged *during* a recording, the recording
   **pauses**, so the file gets a gap rather than a stretch from the wrong mic, and resumes on its own
-  when you plug it back in or choose another. A pause you made yourself is never resumed for you.
+  when you plug it back in or choose another; if the device is still attached but failing (another
+  app has taken it over, say), choosing it again in the banner retries. A pause you made yourself is
+  never resumed for you, and **Stay paused** in the banner makes the pause yours.
   If the window isn't in front, its taskbar button flashes and Windows plays its alert sound.
   **Automatic** is the exception: it follows Windows' default device, as its name says.
 - **Sample-rate advice:** the panel compares your rate with the rate Windows runs the input at. A
@@ -61,14 +65,17 @@ for a desktop rather than a phone.
 - **An error doesn't cost the whole recording:** if capture or writing fails partway, the recording
   stops at once and everything recorded up to that point is saved, and the app tells you so. The
   same happens when Windows shuts down or logs off mid-recording, or the drive is almost full (the
-  recording stops with 64 MB to spare, so the file can still be finished).
+  recording stops with 64 MB to spare, so the file can still be finished). A take stopped before
+  any audio arrived leaves no file behind.
 - **Crash-safe WAV and Opus:** a WAV recording rewrites its header with the true size every second,
-  and an Opus recording writes a page every second, so a recording cut off by a crash or a power cut
-  still opens, missing at most the last second. WAV files past 4 GB become RF64 automatically.
+  and an Opus recording writes a page every second, each flushed all the way to disk, so a recording
+  cut off by a crash or a power cut still opens, missing at most the last second. WAV files past
+  4 GB become RF64 automatically.
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
   kept up to date as files appear. Double-click to play in your usual player; right-click to show
-  in Explorer, copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). Drag
-  recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**.
+  in Explorer, copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that
+  can't go to the Recycle Bin (on a network share, say) isn't deleted without Windows asking first.
+  Drag recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**.
 - **Storage estimate:** how many hours of audio fit in the save folder at the current settings.
 - **Microphone privacy:** if Windows' privacy settings block microphone access, the window says
   which switch to turn on and opens the right Settings page.

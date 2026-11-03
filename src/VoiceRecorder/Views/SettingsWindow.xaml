@@ -2,16 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:VoiceRecorder.App.ViewModels"
+        xmlns:c="clr-namespace:VoiceRecorder.App.Controls"
         Title="Settings" Width="640" Height="720" MinWidth="520" MinHeight="480"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
-    <Window.Resources>
-        <Style x:Key="ChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
-            <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
-            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
-        </Style>
-    </Window.Resources>
 
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Padding="20,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
@@ -29,39 +23,7 @@
                 <TextBlock Text="Recording defaults" Style="{StaticResource SectionTitle}" />
                 <TextBlock Style="{StaticResource Note}" Margin="0,2,0,10"
                            Text="Each new recording starts from these. The Next recording panel can change them for a take without changing the defaults." />
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="12" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="12" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="Format" Style="{StaticResource FieldLabel}" />
-                        <ComboBox ItemsSource="{Binding Formats}" SelectedValuePath="Value" SelectedValue="{Binding Format}"
-                                  ItemContainerStyle="{StaticResource ChoiceItem}" HorizontalAlignment="Stretch" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="Sample rate" Style="{StaticResource FieldLabel}" />
-                        <ComboBox ItemsSource="{Binding SampleRates}" SelectedValuePath="Value" SelectedValue="{Binding SampleRate}" HorizontalAlignment="Stretch" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="2">
-                        <TextBlock Text="Bitrate" Style="{StaticResource FieldLabel}" Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
-                        <ComboBox ItemsSource="{Binding Bitrates}" SelectedValuePath="Value" SelectedValue="{Binding BitrateKbps}" HorizontalAlignment="Stretch"
-                                  Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
-                        <TextBlock Text="Bit depth" Style="{StaticResource FieldLabel}" Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
-                        <ComboBox ItemsSource="{Binding BitDepths}" SelectedValuePath="Value" SelectedValue="{Binding BitDepth}" HorizontalAlignment="Stretch"
-                                  Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="2" Grid.Column="2">
-                        <TextBlock Text="Channels" Style="{StaticResource FieldLabel}" />
-                        <ComboBox ItemsSource="{Binding ChannelChoices}" SelectedValuePath="Value" SelectedValue="{Binding Channels}" HorizontalAlignment="Stretch" />
-                    </StackPanel>
-                </Grid>
+                <c:FormatPickerView DataContext="{Binding Defaults}" />
 
                 <!-- Processing -->
                 <TextBlock Text="Microphone processing" Style="{StaticResource SectionTitle}" Margin="0,24,0,0" />

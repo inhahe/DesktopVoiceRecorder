@@ -70,15 +70,6 @@ public class InputDevicesTests
     // --- labels -----------------------------------------------------------------------
 
     [Fact]
-    public void Summary_names_the_device_or_says_it_is_missing()
-    {
-        Assert.Equal(Interface.Name, InputDevices.Summary(Both, InputSelection.Of(Interface)));
-        Assert.Equal("Microphone (USB Audio CODEC) (not connected)", InputDevices.Summary([Webcam], InputSelection.Of(Interface)));
-        Assert.Equal("Automatic (Windows default) — Microphone (Logi C615 HD WebCam)", InputDevices.Summary(Both, InputSelection.Automatic));
-        Assert.Contains("no microphone", InputDevices.Summary([], InputSelection.Automatic));
-    }
-
-    [Fact]
     public void Detail_uses_the_hardware_channel_count()
     {
         Assert.Equal("USB · 48 kHz · mono · Windows default", Webcam.Detail);

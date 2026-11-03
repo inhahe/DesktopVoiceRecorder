@@ -23,7 +23,7 @@ public enum RecorderState
 }
 
 /// <summary>How a take ended.</summary>
-/// <param name="File">The file on disk, or null when there is none (a take that failed before capturing anything).</param>
+/// <param name="File">The file on disk, or null when there is none: a take that captured nothing is discarded.</param>
 /// <param name="Error">Why it ended early, or null for a clean stop. Set together with <paramref name="File"/>
 /// after a failure partway: the part before it was kept.</param>
 /// <param name="ClippedSamples">Samples that were at or beyond full scale.</param>
@@ -96,14 +96,17 @@ public sealed class Recorder : IDisposable
 
     /// <summary>
     /// The chosen input. Setting it while capturing moves capture to it; while paused because the
-    /// input was missing, choosing one that is attached resumes.
+    /// input was missing or failing, choosing one that is attached resumes. Choosing the same input
+    /// again then is a retry: a device that is attached but couldn't be opened (taken exclusively by
+    /// another app, say) produces no device change to retry on by itself.
     /// </summary>
     public InputSelection Input
     {
         get => _input;
         set
         {
-            if (_input == value) return;
+            var waiting = PausedForInput || (State == RecorderState.Monitoring && _stream is null);
+            if (_input == value && !waiting) return;
             _input = value;
             _flakyCount = 0;
             SyncInput();
@@ -143,9 +146,6 @@ public sealed class Recorder : IDisposable
     /// <summary>Why the input pause happened, for the prompt: the device's own error when there was one.</summary>
     public string? InputProblem { get; private set; }
 
-    /// <summary>Monitoring, but the input isn't there: the meters wait for it.</summary>
-    public bool MonitorWaitingForInput => State == RecorderState.Monitoring && _stream is null;
-
     /// <summary>The file being written, while recording or saving.</summary>
     public string? CurrentFile { get; private set; }
 
@@ -180,9 +180,6 @@ public sealed class Recorder : IDisposable
     public bool IsClipping =>
         _engine is { LastClipTicks: > 0 } e && Environment.TickCount64 - e.LastClipTicks < ClipHold.TotalMilliseconds;
 
-    /// <summary>Clipped samples in the current take so far.</summary>
-    public long ClippedSamples => _engine?.ClippedSamples ?? 0;
-
     // --- events (raised on the owning thread) ---------------------------------------
 
     /// <summary>Anything above changed.</summary>
@@ -215,7 +212,7 @@ public sealed class Recorder : IDisposable
         if (State == RecorderState.Monitoring) StopMonitoring();
 
         // The engine starts the encoder on its own thread, and throws here if that fails.
-        var engine = NewEngine(spec.Channels, _encoders(spec, path));
+        var engine = NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path));
         try
         {
             _stream = _backend.Open(target.Id, spec.SampleRate, spec.Channels, CaptureMode, engine);
@@ -265,6 +262,20 @@ public sealed class Recorder : IDisposable
         InputProblem = null;
         StateChanged?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// Makes a pause that waits for the input the user's own pause: the input coming back no longer
+    /// resumes the take, only <see cref="Resume"/> does. This is what "Stay paused" means; a pause
+    /// that ended by itself later (when the mic is plugged in for some other purpose) would record
+    /// what the user chose not to.
+    /// </summary>
+    public void HoldPause()
+    {
+        if (!PausedForInput) return;
+        PausedForInput = false;
+        InputProblem = null;
+        StateChanged?.Invoke();
     }
 
     /// <summary>
@@ -338,7 +349,8 @@ public sealed class Recorder : IDisposable
         CloseStream();
         var engine = _engine;
         var error = engine.Complete(null);
-        var report = new StopReport(CurrentFile, error?.Message, engine.ClippedSamples,
+        var kept = CurrentFile is { } f && File.Exists(f) ? f : null; // a take with nothing in it was discarded
+        var report = new StopReport(kept, error?.Message, engine.ClippedSamples,
             TimeSpan.FromSeconds((double)engine.Frames / CurrentSpec!.SampleRate));
         engine.Dispose();
         _engine = null;
@@ -360,7 +372,7 @@ public sealed class Recorder : IDisposable
         if (State != RecorderState.Idle) return;
         _monitorRate = sampleRate;
         _monitorChannels = channels;
-        _engine = NewEngine(channels, encoder: null);
+        _engine = NewEngine(sampleRate, channels, encoder: null);
         State = RecorderState.Monitoring;
         var target = InputDevices.Effective(Inputs, _input);
         if (target is not null)
@@ -484,10 +496,10 @@ public sealed class Recorder : IDisposable
         _engine?.ResetMeters();
     }
 
-    private CaptureEngine NewEngine(int channels, IPcmEncoder? encoder)
+    private CaptureEngine NewEngine(int sampleRate, int channels, IPcmEncoder? encoder)
     {
         CaptureEngine? engine = null;
-        engine = new CaptureEngine(channels, encoder, _analyzer, _meter,
+        engine = new CaptureEngine(sampleRate, channels, encoder, _analyzer, _meter,
             onStreamEnded: (stream, error) => _post(() => OnStreamEnded(engine!, stream, error)),
             onEncoderFailed: error => _post(() => OnEncoderFailed(engine!, error)))
         {

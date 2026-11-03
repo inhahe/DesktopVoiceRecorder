@@ -23,7 +23,7 @@ public interface IPcmEncoder : IDisposable
     /// <summary>Flushes and finalises the file. A second call does nothing.</summary>
     void Finish();
 
-    /// <summary>Best-effort stop that deletes the output. Only for a take with nothing worth keeping; see <see cref="Takes.End"/>.</summary>
+    /// <summary>Best-effort stop that deletes the output. Only for a take with nothing in it; see <see cref="Takes.End"/>.</summary>
     void Abort();
 }
 
@@ -35,8 +35,8 @@ public static class Takes
     /// <summary>
     /// Ends a take on <paramref name="encoder"/>. Whatever was captured is finalised even when
     /// capture broke partway, so an error costs the rest of the recording rather than all of it.
-    /// Only a take that failed before capturing anything is discarded, since there is nothing in it
-    /// to keep.
+    /// A take that captured nothing is discarded, error or not: there is nothing in it to keep, and
+    /// Media Foundation refuses to finalise a file with no samples, which would leave a broken one.
     /// </summary>
     /// <returns>
     /// The error to report: the capture <paramref name="failure"/> if there was one, otherwise any
@@ -47,7 +47,7 @@ public static class Takes
     {
         try
         {
-            if (failure is null || capturedFrames > 0) encoder.Finish();
+            if (capturedFrames > 0) encoder.Finish();
             else encoder.Abort();
         }
         catch (Exception e)

@@ -23,9 +23,6 @@ public sealed class WavEncoder(AudioFormatSpec spec, string path) : IPcmEncoder
 
     public string Path { get; } = path;
 
-    /// <summary>Bytes of audio written so far.</summary>
-    public long DataBytes => _dataBytes;
-
     private long RefreshIntervalBytes => (long)spec.SampleRate * spec.Channels * (_bits / 8);
 
     public void Start()
@@ -98,6 +95,6 @@ public sealed class WavEncoder(AudioFormatSpec spec, string path) : IPcmEncoder
         file.Seek(0, SeekOrigin.Begin);
         file.Write(WavHeader.Build(spec.SampleRate, spec.Channels, _bits, _dataBytes));
         file.Seek(end, SeekOrigin.Begin);
-        file.Flush(flushToDisk: false);
+        file.Flush(flushToDisk: true);
     }
 }

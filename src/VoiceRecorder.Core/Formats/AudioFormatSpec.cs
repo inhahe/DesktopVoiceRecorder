@@ -73,18 +73,6 @@ public sealed record AudioFormatSpec(
         return $"{k} kHz";
     }
 
-    /// <summary>"48 kHz" / "44.1 / 48 kHz" — for describing what a device supports.</summary>
-    public static string HzListLabel(IEnumerable<int> rates)
-    {
-        var sorted = rates.Distinct().Order().ToList();
-        return sorted.Count switch
-        {
-            0 => "",
-            1 => HzLabel(sorted[0]),
-            _ => string.Join(" / ", sorted.Select(r => HzLabel(r).Replace(" kHz", ""))) + " kHz",
-        };
-    }
-
     public static string ChannelsLabel(int channels) => channels switch
     {
         1 => "mono",

@@ -151,16 +151,24 @@ public class EncoderTests
         Assert.False(File.Exists(path));
     }
 
-    [Fact]
-    public void A_clean_empty_take_is_still_finished()
+    /// <summary>
+    /// A take that captured nothing is discarded, error or not, in every format. Media Foundation
+    /// refuses to finalise a file with no samples, which used to leave a broken .m4a behind.
+    /// </summary>
+    [Theory]
+    [InlineData(AudioFormat.Wav)]
+    [InlineData(AudioFormat.Opus)]
+    [InlineData(AudioFormat.M4a)]
+    [InlineData(AudioFormat.Wma)]
+    public void A_take_with_nothing_captured_is_discarded_cleanly(AudioFormat format)
     {
         using var dir = new TestAudio.TempDir();
-        var spec = new AudioFormatSpec(AudioFormat.Wav, 8000, 1, 0, 16);
-        var path = dir.File("silent.wav");
-        var enc = new WavEncoder(spec, path);
+        var spec = EncoderCatalog.Probe().For(format).Resolve(new AudioFormatSpec(format, 48000, 1, 128));
+        var path = dir.File("empty." + format.Extension());
+        var enc = Takes.Create(spec, path);
         enc.Start();
         Assert.Null(Takes.End(enc, null, 0));
-        Assert.Equal(0u, TestAudio.RiffChunks(File.ReadAllBytes(path)).Single(c => c.Id == "data").Size);
+        Assert.False(File.Exists(path));
     }
 
     [Fact]
@@ -383,5 +391,32 @@ public class RecordingInfoTests
         File.WriteAllText(path, "not audio at all");
         Assert.Null(Files.RecordingInfo.Duration(path));
         Assert.Null(Files.RecordingInfo.Duration(dir.File("missing.opus")));
+    }
+}
+
+public class RecordingInfoRobustnessTests
+{
+    /// <summary>
+    /// The bytes "OggS" can turn up after the last real page (damage, or a cut-off write). The
+    /// length must come from the last page whose CRC checks out, and a bogus granule must never
+    /// throw: one such file used to stop the recordings list measuring every file after it.
+    /// </summary>
+    [Fact]
+    public void A_fake_page_after_the_last_real_one_is_ignored()
+    {
+        using var dir = new TestAudio.TempDir();
+        var spec = new AudioFormatSpec(AudioFormat.Opus, 48000, 1, 64);
+        var path = dir.File("damaged.opus");
+        var enc = new OggOpusEncoder(spec, path);
+        enc.Start();
+        for (var i = 0; i < 20; i++) enc.Encode(TestAudio.Sine(4800, 1, 48000, 440, startFrame: i * 4800L)); // 2 s
+        enc.Finish();
+
+        var junk = new byte[64];
+        "OggS"u8.CopyTo(junk);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(junk.AsSpan(6), long.MaxValue / 2); // absurd granule
+        using (var f = new FileStream(path, FileMode.Append)) f.Write(junk);
+
+        Assert.Equal(2.0, Files.RecordingInfo.Duration(path)!.Value.TotalSeconds, 2);
     }
 }

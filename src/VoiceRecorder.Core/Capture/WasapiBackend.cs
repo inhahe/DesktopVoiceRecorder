@@ -68,9 +68,12 @@ public sealed class WasapiBackend : IAudioBackend
             {
                 inputs = Enumerate();
             }
-            catch (COMException)
+            catch (Exception e)
             {
-                return; // The audio service is restarting; the next notification refreshes again.
+                // The audio service restarting, say. This runs on a timer thread, where an exception
+                // would end the process; the next notification refreshes again.
+                AppLog.Error("Listing capture devices failed", e);
+                return;
             }
             if (Same(inputs, _inputs)) return;
             _inputs = inputs;
@@ -94,13 +97,27 @@ public sealed class WasapiBackend : IAudioBackend
                 {
                     result.Add(Describe(device, device.ID == defaultId));
                 }
-                catch (COMException)
+                catch (Exception e)
                 {
-                    // Went away while being described; the notification for that is on its way.
+                    // Went away while being described (its notification is on its way), or its driver
+                    // answered something unexpected. Either way one device must not cost the list.
+                    AppLog.Error($"Couldn't describe capture device {SafeId(device)}", e);
                 }
             }
         }
         return result;
+    }
+
+    private static string SafeId(MMDevice device)
+    {
+        try
+        {
+            return device.ID;
+        }
+        catch (Exception)
+        {
+            return "(unknown)";
+        }
     }
 
     private InputOption Describe(MMDevice device, bool isDefault)
@@ -155,9 +172,9 @@ public sealed class WasapiBackend : IAudioBackend
                         break;
                     }
         }
-        catch (COMException)
+        catch (Exception)
         {
-            return ([], 0);
+            return ([], 0); // optional information: a refusal of any kind means "unknown"
         }
         return (rates.ToList(), channels);
     }

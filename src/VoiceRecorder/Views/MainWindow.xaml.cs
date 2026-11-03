@@ -16,6 +16,7 @@ public partial class MainWindow : Window, IMainView
 {
     private readonly MainViewModel _vm;
     private bool _closingAfterStop;
+    private bool _closeWhenSaved;
     private Point _dragStart;
 
     public MainWindow(MainViewModel vm)
@@ -34,7 +35,19 @@ public partial class MainWindow : Window, IMainView
         AddShortcut(Key.F5, ModifierKeys.None, () => _vm.Recordings.Refresh());
         AddShortcut(Key.F, ModifierKeys.Control, () => FilterBox.Focus());
         AddShortcut(Key.N, ModifierKeys.Control, ((IMainView)this).FocusName);
-        Activated += (_, _) => _vm.CheckPrivacy();
+        Activated += (_, _) =>
+        {
+            _vm.CheckPrivacy();
+            _vm.Setup.RefreshAutoName();
+        };
+        NameBox.DropDownOpening += (_, _) => _vm.Setup.RefreshAutoName();
+        _vm.Recorder.Stopped += _ =>
+        {
+            // A close asked for while the take was being finalised happens once it is saved.
+            if (!_closeWhenSaved) return;
+            _closingAfterStop = true;
+            Dispatcher.BeginInvoke(Close);
+        };
     }
 
     private void AddShortcut(Key key, ModifierKeys modifiers, Action action) =>
@@ -120,7 +133,11 @@ public partial class MainWindow : Window, IMainView
             return;
         }
         e.Cancel = true;
-        if (_vm.Recorder.State == Recording.RecorderState.Saving) return; // closes once saved (below)
+        if (_vm.Recorder.State == Recording.RecorderState.Saving)
+        {
+            _closeWhenSaved = true; // the Stopped handler closes the window once the file is finished
+            return;
+        }
         var answer = MessageBox.Show(this, "A recording is in progress. Stop it, save it, and quit?", "Voice Recorder",
             MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
         if (answer != MessageBoxResult.OK) return;
@@ -257,7 +274,8 @@ public partial class MainWindow : Window, IMainView
         var what = items.Count == 1 ? items[0].Name : $"these {items.Count} recordings";
         if (MessageBox.Show(this, $"Move {what} to the Recycle Bin?", "Delete", MessageBoxButton.OKCancel,
                 MessageBoxImage.Question, MessageBoxResult.OK) != MessageBoxResult.OK) return;
-        if (_vm.Recordings.Delete(items) is { } problem) ShowError("Couldn't delete", problem);
+        if (_vm.Recordings.Delete(items, new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } problem)
+            ShowError("Couldn't delete", problem);
     }
 
     private void OnRecordingsKeyDown(object sender, KeyEventArgs e)

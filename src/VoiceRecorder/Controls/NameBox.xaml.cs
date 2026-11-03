@@ -58,6 +58,9 @@ public partial class NameBox : UserControl
         Box.SelectAll();
     }
 
+    /// <summary>The full list is about to open: a chance to bring its fresh timestamp up to date.</summary>
+    public event EventHandler? DropDownOpening;
+
     private IEnumerable<NameChoice> AllChoices => Choices?.OfType<NameChoice>() ?? [];
 
     private void OnDropClick(object sender, RoutedEventArgs e)
@@ -67,6 +70,12 @@ public partial class NameBox : UserControl
             DropPopup.IsOpen = false;
             return;
         }
+        ShowAll();
+    }
+
+    private void ShowAll()
+    {
+        DropDownOpening?.Invoke(this, EventArgs.Empty);
         Show(AllChoices.ToList());
     }
 
@@ -113,7 +122,7 @@ public partial class NameBox : UserControl
                 break;
             case Key.Down when (Keyboard.Modifiers & ModifierKeys.Alt) != 0:
             case Key.F4:
-                Show(AllChoices.ToList());
+                ShowAll();
                 e.Handled = true;
                 break;
             case Key.Escape when DropPopup.IsOpen:
