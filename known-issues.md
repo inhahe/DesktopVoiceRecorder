@@ -60,6 +60,11 @@ through Windows' policy interface, which looks to the app exactly like an unplug
   the same way.
 - Bluetooth headsets, whose capture endpoint appears and disappears with the hands-free profile.
 - More than one capture device, and devices whose drivers refuse exclusive-mode probing.
+- The notification-area menu on a second monitor whose display scale differs from the main
+  window's. The shell's point is converted with the window's scale; on a 4K screen at one scale the
+  menu opens exactly at the icon, but a mixed-scale setup hasn't been tried.
+- The system-wide shortcuts pressed on a real keyboard. They were exercised by posting the message
+  Windows sends for them, and a taken combination by holding it from another process first.
 
 ## The storage estimate is approximate
 

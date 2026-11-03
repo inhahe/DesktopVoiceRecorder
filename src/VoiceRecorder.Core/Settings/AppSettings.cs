@@ -60,6 +60,21 @@ public sealed class AppSettings
     /// <summary>Main window placement, restored on start; null on first run.</summary>
     public WindowPlacement? Window { get; set; }
 
+    /// <summary>An icon in the notification area shows whether a take is recording, with Record, Pause and Stop in its menu.</summary>
+    public bool TrayIcon { get; set; } = true;
+
+    /// <summary>Minimizing hides the window to the notification area (when its icon is shown).</summary>
+    public bool MinimizeToTray { get; set; }
+
+    /// <summary>The system-wide shortcuts below work whichever app is in front. Off until asked for: they take the keys from every app.</summary>
+    public bool GlobalHotkeys { get; set; }
+
+    /// <summary>System-wide shortcut that records, or stops the take being recorded; empty for none.</summary>
+    public string RecordStopHotkey { get; set; } = "Ctrl+Alt+R";
+
+    /// <summary>System-wide shortcut that pauses or resumes the take; empty for none.</summary>
+    public string PauseResumeHotkey { get; set; } = "Ctrl+Alt+P";
+
     // --- normalised views -------------------------------------------------------
 
     [JsonIgnore]

@@ -78,6 +78,45 @@
                     <Button Content="Forget selected" Command="{Binding RemoveNameCommand}" CommandParameter="{Binding SelectedItem, ElementName=Names}" />
                     <Button Content="Forget all" Margin="8,0,0,0" Command="{Binding ClearNamesCommand}" />
                 </StackPanel>
+
+                <!-- Notification area and shortcuts -->
+                <TextBlock Text="Notification area and shortcuts" Style="{StaticResource SectionTitle}" Margin="0,24,0,0" />
+                <CheckBox Margin="0,8,0,0" IsChecked="{Binding TrayIcon}">
+                    <StackPanel>
+                        <TextBlock Text="Show an icon in the notification area" />
+                        <TextBlock Style="{StaticResource Note}"
+                                   Text="It shows whether a recording is running or paused, and its menu has Record, Pause and Stop." />
+                    </StackPanel>
+                </CheckBox>
+                <CheckBox Margin="28,6,0,0" IsChecked="{Binding MinimizeToTray}" IsEnabled="{Binding TrayIcon}"
+                          Content="Minimize to the notification area instead of the taskbar" />
+
+                <CheckBox Margin="0,14,0,0" IsChecked="{Binding GlobalHotkeys}">
+                    <StackPanel>
+                        <TextBlock Text="System-wide keyboard shortcuts" />
+                        <TextBlock Style="{StaticResource Note}"
+                                   Text="They work whichever app is in front, so a recording can be started, paused and stopped without coming back here." />
+                    </StackPanel>
+                </CheckBox>
+                <Grid Margin="28,8,0,0" IsEnabled="{Binding GlobalHotkeys}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" MaxWidth="260" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="Record / stop" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <c:HotkeyBox Grid.Column="1" HotkeyText="{Binding RecordStopHotkey}" AutomationProperties.Name="Record / stop shortcut" />
+                    <TextBlock Grid.Row="1" Text="Pause / resume" VerticalAlignment="Center" Margin="0,8,16,0" />
+                    <c:HotkeyBox Grid.Row="1" Grid.Column="1" Margin="0,8,0,0" HotkeyText="{Binding PauseResumeHotkey}"
+                                 AutomationProperties.Name="Pause / resume shortcut" />
+                </Grid>
+                <TextBlock Style="{StaticResource Note}" Margin="28,6,0,0"
+                           Text="Click a box and press the keys: the Windows key or two of Ctrl, Alt and Shift, with any other key. Backspace clears it. If another app already uses a combination, the main window says so." />
+                <TextBlock Text="{Binding HotkeyError}" Style="{StaticResource Warning}" Margin="28,4,0,0"
+                           Visibility="{Binding HotkeyError, Converter={StaticResource Present}}" />
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

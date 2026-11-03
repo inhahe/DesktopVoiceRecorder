@@ -48,6 +48,8 @@ public partial class MainWindow : Window, IMainView
             _closingAfterStop = true;
             Dispatcher.BeginInvoke(Close);
         };
+        Loaded += (_, _) => ApplyShellSettings();
+        Closed += (_, _) => DisposeShell();
     }
 
     private void AddShortcut(Key key, ModifierKeys modifiers, Action action) =>
@@ -57,14 +59,24 @@ public partial class MainWindow : Window, IMainView
 
     public void ShowError(string title, string message)
     {
-        if (!IsVisible) return;
+        if (!IsVisible)
+        {
+            // Hidden in the notification area: said from there rather than lost.
+            _tray?.Notify(title, message, warning: true);
+            return;
+        }
         MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     public string? PickFolder(string initial) => FolderPicker.Pick(this, initial);
 
-    public void Attention()
+    public void Attention(string message)
     {
+        if (!IsVisible && _tray is not null)
+        {
+            _tray.Notify("Voice Recorder", message, warning: true); // no taskbar button to flash
+            return;
+        }
         if (IsActive) return;
         Shell.FlashUntilActive(this);
         SystemSounds.Exclamation.Play();
@@ -95,6 +107,7 @@ public partial class MainWindow : Window, IMainView
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(MainViewModel.TaskbarState) or nameof(MainViewModel.IsPaused)) UpdateTaskbar();
+        if (e.PropertyName is nameof(MainViewModel.TaskbarState) or nameof(MainViewModel.WindowTitle)) UpdateTray();
     }
 
     private void UpdateTaskbar()
@@ -188,7 +201,13 @@ public partial class MainWindow : Window, IMainView
         var device = InputDevices.Effective(_vm.Recorder.Inputs, _vm.Recorder.Input);
         var settingsVm = new SettingsViewModel(_vm.Settings, _vm.Catalog, device);
         var window = new SettingsWindow(settingsVm, _vm.IsRecording || _vm.IsStarting) { Owner = this };
-        if (window.ShowDialog() != true) return;
+        // Off while Settings is open: a shortcut pressed there goes into its box, not to the recorder.
+        _hotkeys?.UnregisterAll();
+        if (window.ShowDialog() != true)
+        {
+            ApplyShellSettings();
+            return;
+        }
         var oldFolder = _vm.Settings.EffectiveSaveDirectory;
         var folder = settingsVm.Folder;
         if (!string.Equals(folder, oldFolder, StringComparison.OrdinalIgnoreCase))
@@ -196,10 +215,12 @@ public partial class MainWindow : Window, IMainView
             // The rest of the settings apply now; the folder once the check (off the UI thread) passes.
             settingsVm.Folder = oldFolder;
             _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
+            ApplyShellSettings();
             await _vm.SetFolderAsync(folder);
             return;
         }
         _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
+        ApplyShellSettings();
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();

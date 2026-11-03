@@ -15,6 +15,7 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   │                     │   ├─> SetupViewModel      (the next-recording panel)
   │                     │   └─> RecordingsViewModel (the recordings list, FileSystemWatcher)
   ├─ SpectrumView / LevelMeterView  (pull from Recorder every frame)
+  ├─ TrayIcon, GlobalHotkeys  (MainWindow.Tray.cs: the notification area and system-wide shortcuts)
   ├─ SettingsWindow ──> SettingsViewModel (working copy, applied on OK)
   └─ FirstRunWindow, TextPromptWindow, AboutWindow
                      all persisted state ──> AppSettings (SettingsStore: JSON)
@@ -405,6 +406,38 @@ Windows' own confirmation is off, but not its warning for a file that can't be r
 (`FOF_WANTNUKEWARNING`): without it, a file on a network share or a drive with no Recycle Bin would
 be destroyed without a word.
 
+## Notification area and system-wide shortcuts
+
+Both belong to the window (`MainWindow.Tray.cs`), not the view model: they are ways of reaching the
+same commands, like the menu and the taskbar thumbnail buttons. `ApplyShellSettings` sets both up
+once the window has a handle and again after Settings.
+
+- **`TrayIcon`** wraps `Shell_NotifyIcon` (version 4) with a hidden top-level window of its own
+  for the callbacks: top level because Explorer broadcasts `TaskbarCreated` to top-level windows
+  only, and an icon not added again then is gone until the app restarts. The image is the app's
+  icon with the taskbar's badge (`TaskbarState`), rendered by WPF at the notification area's pixel
+  size for the system DPI and handed over as a 32-bit HICON. WPF renders premultiplied alpha and an
+  icon is read as straight alpha, so `Render` converts it; without that every soft edge draws dark.
+  The icon is redrawn only when the state changes; the tooltip (the window title, with the timer)
+  is updated alone.
+- **The menu** is a WPF `ContextMenu` opened at the point the shell gives, converted to device-
+  independent units. The shell lets the process it notified take the foreground; the menu's window
+  takes it (`SetForegroundWindow`), or the menu wouldn't close when the user clicks elsewhere.
+- **Minimize to the notification area** hides the window when it is minimized (only while the icon
+  exists, so the window can always be brought back); turning the icon off shows a hidden window.
+  While the window is hidden, errors and the missing-input prompt's attention go to a Windows
+  notification from the icon instead of a dialog nobody can see.
+- **`GlobalHotkeys`** registers `RegisterHotKey` shortcuts on a message-only window, with
+  `MOD_NOREPEAT` so holding a shortcut doesn't toggle a recording on and off. Windows refuses a
+  combination another app holds; the refused ones are said in the status line and logged. They are
+  unregistered while Settings is open, so pressing the current shortcut in its box records it
+  there instead of starting a take.
+- **`Hotkey`** is the combination and its text in the settings ("Ctrl+Alt+R"; parsed in any case
+  and order). It refuses what would take keys other apps rely on: it needs the Windows key or two
+  of Ctrl, Alt and Shift (one being Ctrl or Alt), so neither Ctrl+C nor Alt+F4 can be captured by
+  a slip in the shortcut box. F13 to F24 are allowed alone: no ordinary keyboard has them, and foot
+  pedals and macro pads send them.
+
 ## Testing
 
 `tests/VoiceRecorder.Tests` (xUnit, `dotnet test`):
@@ -417,6 +450,8 @@ be destroyed without a word.
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |
+| `TrayIconTests` | The icon's pixels: straight alpha, the badge in its corner per state, the rest untouched. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
 | `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old, a later lower one outliving it; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |

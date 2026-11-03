@@ -86,6 +86,16 @@ for a desktop rather than a phone.
   which switch to turn on and opens the right Settings page.
 - **Taskbar:** a red badge while recording, a pause badge while paused, a warning badge when the app
   needs you; Record, Pause and Stop buttons in the taskbar thumbnail; the timer in the title.
+- **Notification area:** an icon by the clock wears the same badge, with the timer in its tooltip.
+  Click it to bring the window back; right-click it for Record, Pause, Stop and save, and Exit. With
+  **Minimize to the notification area** on, minimizing takes the window off the taskbar, and an error
+  while it is hidden arrives as a Windows notification. **Settings → Notification area and
+  shortcuts** turns the icon off.
+- **System-wide shortcuts** (off until you turn them on in the same section): **Ctrl+Alt+R** records,
+  or stops and saves, and **Ctrl+Alt+P** pauses and resumes, whichever app is in front. Click a box
+  and press a combination to change one: the Windows key or two of Ctrl, Alt and Shift with any
+  key (or F13–F24 alone, for a foot pedal), so it can't take Ctrl+C or Alt+F4 from other apps. A
+  combination another app already holds is reported in the status line.
 - **Light and dark:** follows the Windows theme.
 
 ### Keyboard shortcuts
@@ -102,6 +112,9 @@ for a desktop rather than a phone.
 | Ctrl+, | Settings |
 | F5 | Refresh the recordings |
 | Enter / F2 / Del | Open / rename / delete the selected recording |
+
+These work in the window. The system-wide ones (Ctrl+Alt+R and Ctrl+Alt+P unless you change them)
+work anywhere once turned on in Settings.
 
 ## Requirements
 

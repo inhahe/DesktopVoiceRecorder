@@ -20,8 +20,12 @@ public interface IMainView
     /// <summary>Asks for a folder; null when cancelled.</summary>
     string? PickFolder(string initial);
 
-    /// <summary>Draws the user's eye when the window isn't in front: flash the taskbar button, play a sound.</summary>
-    void Attention();
+    /// <summary>
+    /// Draws the user's eye to <paramref name="message"/> when the window isn't in front: the
+    /// taskbar button flashes and a sound plays, or, hidden in the notification area, a
+    /// notification says it.
+    /// </summary>
+    void Attention(string message);
 
     /// <summary>Puts the keyboard in the file-name box.</summary>
     void FocusName();
@@ -287,7 +291,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _prompt = PromptKind.BeforeRecording;
         _promptThen = then;
         RaisePrompt();
-        _view?.Attention();
+        _view?.Attention(PromptMessage);
     }
 
     /// <summary>
@@ -304,7 +308,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             case PromptKind.None when waiting:
                 _prompt = PromptKind.DuringRecording;
-                _view?.Attention();
+                _view?.Attention(PromptMessage);
                 break;
             case PromptKind.DuringRecording when !waiting:
                 ClosePrompt();
@@ -555,6 +559,19 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.SetFolder(folder);
         Recordings.SetRecording(path);
         ClearStatus();
+    }
+
+    /// <summary>The Record / stop shortcut: records when nothing is being recorded, stops the take when one is.</summary>
+    public void RecordOrStop()
+    {
+        var command = _recorder.IsRecording ? StopCommand : RecordCommand;
+        if (command.CanExecute(null)) command.Execute(null);
+    }
+
+    /// <summary>The Pause / resume shortcut: does nothing when no take is being recorded.</summary>
+    public void PauseOrResumeIfRecording()
+    {
+        if (PauseCommand.CanExecute(null)) PauseCommand.Execute(null);
     }
 
     private void PauseOrResume()

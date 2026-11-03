@@ -21,6 +21,11 @@ public sealed class SettingsViewModel : ViewModelBase
     private string _folder;
     private string _pattern;
     private bool _reuseLast;
+    private bool _trayIcon;
+    private bool _minimizeToTray;
+    private bool _globalHotkeys;
+    private string _recordStopHotkey;
+    private string _pauseResumeHotkey;
 
     /// <param name="device">The device recordings would use now, to say whether it has a raw mode.</param>
     public SettingsViewModel(AppSettings settings, EncoderCatalog catalog, InputOption? device)
@@ -34,6 +39,11 @@ public sealed class SettingsViewModel : ViewModelBase
         _folder = settings.EffectiveSaveDirectory;
         _pattern = settings.FilenamePattern;
         _reuseLast = settings.ReuseLastFilename;
+        _trayIcon = settings.TrayIcon;
+        _minimizeToTray = settings.MinimizeToTray;
+        _globalHotkeys = settings.GlobalHotkeys;
+        _recordStopHotkey = Hotkey.TryParse(settings.RecordStopHotkey)?.ToString() ?? "";
+        _pauseResumeHotkey = Hotkey.TryParse(settings.PauseResumeHotkey)?.ToString() ?? "";
         RecentNames = new ObservableCollection<string>(settings.RecentBaseNames);
         Modes = Enum.GetValues<CaptureMode>().Select(m => new ModeChoice(m, m.DisplayName(), m.Description())).ToList();
         ClearNamesCommand = new RelayCommand(() => RecentNames.Clear(), () => RecentNames.Count > 0);
@@ -101,7 +111,56 @@ public sealed class SettingsViewModel : ViewModelBase
 
     public RelayCommand RemoveNameCommand { get; }
 
-    public bool CanApply => PatternError is null;
+    // --- notification area and shortcuts ------------------------------------------------------
+
+    public bool TrayIcon
+    {
+        get => _trayIcon;
+        set => Set(ref _trayIcon, value);
+    }
+
+    public bool MinimizeToTray
+    {
+        get => _minimizeToTray;
+        set => Set(ref _minimizeToTray, value);
+    }
+
+    public bool GlobalHotkeys
+    {
+        get => _globalHotkeys;
+        set
+        {
+            if (Set(ref _globalHotkeys, value)) Raise(nameof(HotkeyError), nameof(CanApply));
+        }
+    }
+
+    /// <summary>The Record / stop shortcut, as <see cref="Hotkey"/> text; empty for none.</summary>
+    public string RecordStopHotkey
+    {
+        get => _recordStopHotkey;
+        set
+        {
+            if (Set(ref _recordStopHotkey, value)) Raise(nameof(HotkeyError), nameof(CanApply));
+        }
+    }
+
+    /// <summary>The Pause / resume shortcut, as <see cref="Hotkey"/> text; empty for none.</summary>
+    public string PauseResumeHotkey
+    {
+        get => _pauseResumeHotkey;
+        set
+        {
+            if (Set(ref _pauseResumeHotkey, value)) Raise(nameof(HotkeyError), nameof(CanApply));
+        }
+    }
+
+    /// <summary>Why the shortcuts can't be used as they stand, or null.</summary>
+    public string? HotkeyError => _globalHotkeys && _recordStopHotkey.Length > 0
+        && string.Equals(_recordStopHotkey, _pauseResumeHotkey, StringComparison.OrdinalIgnoreCase)
+            ? "The two shortcuts must be different."
+            : null;
+
+    public bool CanApply => PatternError is null && HotkeyError is null;
 
     /// <summary>Writes the working copy back. Returns the defaults as they were before, for the main window.</summary>
     public AudioFormatSpec Apply()
@@ -113,6 +172,11 @@ public sealed class SettingsViewModel : ViewModelBase
         _settings.FilenamePattern = _pattern.Trim();
         _settings.ReuseLastFilename = _reuseLast;
         _settings.RecentBaseNames = RecentNames.ToList();
+        _settings.TrayIcon = _trayIcon;
+        _settings.MinimizeToTray = _minimizeToTray;
+        _settings.GlobalHotkeys = _globalHotkeys;
+        _settings.RecordStopHotkey = _recordStopHotkey;
+        _settings.PauseResumeHotkey = _pauseResumeHotkey;
         return old;
     }
 }
