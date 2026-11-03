@@ -308,14 +308,17 @@ it runs at, so here it is read, not guessed.
     previous read (`TakeBands`). A rise is what a read that missed analyses would miss (several
     analysed at once when the processing thread catches up after a stall: a click among the first
     has decayed by the last); a fall it can't miss, so a falling bar shows where it is now rather
-    than at the oldest of them. A rise unread for half a second is dropped, so a window coming back
-    from minimised doesn't flash a sound long past;
+    than at the oldest of them. Only rises of the last half second count (a sliding-window maximum
+    per band, so a lower rise behind a higher one survives the higher one ageing out), so a window
+    coming back from minimised doesn't flash a sound long past. The view then raises a bar at once
+    and eases it down, so a short sound is drawn at the height the analyzer gave it;
   - after a reset the window starts as silence and the analyses run on the usual grid from the
     first hop, so the first moments after Record or Resume count as much as any.
 
   The rate comes with every `Push`, and a new one starts the meter afresh. Everything that depends
   on it is one `Geometry`, built per rate and replaced whole. Bins are compared by power, with one
-  square root per band.
+  square root per band, and the smoothing runs under the lock the reader takes, so the bars and
+  their rises are one state rather than copies.
 - **The meters are cleared on the processing thread,** in order: `ResetMeters` queues a marker
   behind the audio already captured. Cleared from the UI thread, audio still in the queue would
   light them again, and the analyzer's arrays would be written by two threads at once.
@@ -400,7 +403,7 @@ be destroyed without a word.
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
-| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
+| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old, a later lower one outliving it; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the
 encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be

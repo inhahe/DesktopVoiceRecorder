@@ -91,40 +91,83 @@ public sealed class SpectrumAnalyzer
         public float[] Im { get; }
     }
 
+    /// <summary>
+    /// One band's rises since the last read, kept only while each could still be the highest of the
+    /// last <see cref="RiseHold"/> analyses: oldest first, values falling. A sliding-window maximum,
+    /// so a lower rise behind a higher one isn't lost when the higher one ages out before the read.
+    /// </summary>
+    private sealed class Rises
+    {
+        private readonly float[] _value = new float[RiseHold + 1];
+        private readonly long[] _at = new long[RiseHold + 1];
+        private int _first;
+        private int _count;
+
+        /// <summary>The band rose to <paramref name="value"/> in analysis <paramref name="analysis"/>.</summary>
+        public void Add(float value, long analysis)
+        {
+            Expire(analysis);
+            while (_count > 0 && _value[Slot(_count - 1)] <= value) _count--;
+            // Room: what is left is younger than RiseHold analyses, one rise per analysis at most.
+            var s = Slot(_count);
+            _value[s] = value;
+            _at[s] = analysis;
+            _count++;
+        }
+
+        /// <summary>The highest rise of the last <see cref="RiseHold"/> analyses as of analysis <paramref name="now"/>, or 0; then none are left.</summary>
+        public float Take(long now)
+        {
+            Expire(now);
+            var highest = _count > 0 ? _value[_first] : 0f;
+            _count = 0;
+            return highest;
+        }
+
+        public void Clear() => _count = 0;
+
+        private void Expire(long now)
+        {
+            while (_count > 0 && now - _at[_first] >= RiseHold)
+            {
+                _first = (_first + 1) % _value.Length;
+                _count--;
+            }
+        }
+
+        private int Slot(int k) => (_first + k) % _value.Length;
+    }
+
     private readonly int _bandCount;
-    private readonly float[] _smoothed;
-    private readonly bool[] _rose;
     private Geometry? _geometry;
     private int _ringPos;
     private int _sinceLastFft;
 
+    /// <summary>The latest analysis's readings, before smoothing; the analysing thread's own.</summary>
+    private readonly float[] _readings;
+
     private readonly Lock _lock = new();
 
-    /// <summary>The bands after the latest analysis. Guarded by <see cref="_lock"/>.</summary>
-    private readonly float[] _latest;
+    /// <summary>The bars as of the latest analysis. Guarded by <see cref="_lock"/>.</summary>
+    private readonly float[] _smoothed;
 
-    /// <summary>The highest each band rose to since the last <see cref="TakeBands"/>, and in which analysis. Guarded by <see cref="_lock"/>.</summary>
-    private readonly float[] _risePeak;
-    private readonly long[] _riseAt;
-
-    /// <summary><see cref="Analyses"/> as of the latest analysis, for <see cref="TakeBands"/>. Guarded by <see cref="_lock"/>.</summary>
-    private long _published;
+    /// <summary>Each band's rises since the last <see cref="TakeBands"/>. Guarded by <see cref="_lock"/>.</summary>
+    private readonly Rises[] _rises;
 
     /// <param name="bandCount">How many bars to produce.</param>
     public SpectrumAnalyzer(int bandCount = 48)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(bandCount, 1);
         _bandCount = bandCount;
+        _readings = new float[bandCount];
         _smoothed = new float[bandCount];
-        _rose = new bool[bandCount];
-        _latest = new float[bandCount];
-        _risePeak = new float[bandCount];
-        _riseAt = new long[bandCount];
+        _rises = new Rises[bandCount];
+        for (var b = 0; b < bandCount; b++) _rises[b] = new Rises();
     }
 
     public int BandCount => _bandCount;
 
-    /// <summary>Analyses run since the last <see cref="Reset"/>; for the tests, which can't see them otherwise.</summary>
+    /// <summary>Analyses run since the last <see cref="Reset"/>. Guarded by <see cref="_lock"/> (the tests read it on the one thread).</summary>
     internal long Analyses { get; private set; }
 
     /// <summary>Frames each analysis looks at, for audio at <paramref name="sampleRate"/>.</summary>
@@ -191,9 +234,11 @@ public sealed class SpectrumAnalyzer
 
     private void Analyse(Geometry g)
     {
-        // The window, oldest sample first, then zeros up to the FFT size.
-        for (var k = 0; k < g.WindowLength; k++)
-            g.Re[k] = g.Ring[(_ringPos + k) % g.WindowLength] * g.Window[k];
+        // The window, oldest sample first (from the write position to the end of the ring, then
+        // from its start), then zeros up to the FFT size.
+        var older = g.WindowLength - _ringPos;
+        for (var k = 0; k < older; k++) g.Re[k] = g.Ring[_ringPos + k] * g.Window[k];
+        for (var k = older; k < g.WindowLength; k++) g.Re[k] = g.Ring[k - older] * g.Window[k];
         Array.Clear(g.Re, g.WindowLength, g.FftSize - g.WindowLength);
         Array.Clear(g.Im);
         Fft.Transform(g.Re, g.Im, g.FftSize);
@@ -211,27 +256,21 @@ public sealed class SpectrumAnalyzer
                 if (power > peakPower) peakPower = power;
             }
             var db = 20f * MathF.Log10(MathF.Sqrt(peakPower) / fullScale + 1e-7f);
-            var norm = Math.Clamp((db + DbFloor) / DbFloor, 0f, 1f);
-            // Never below the current reading: a steady tone that reads a hair lower than last time
-            // must not drop the bar by a whole decay step.
-            var before = _smoothed[b];
-            _smoothed[b] = float.IsNaN(norm) ? before * Decay : Math.Max(norm, before * Decay);
-            _rose[b] = _smoothed[b] > before;
+            _readings[b] = Math.Clamp((db + DbFloor) / DbFloor, 0f, 1f);
         }
-        Analyses++;
+        // A few dozen multiplications: cheap enough to hold the reader off for.
         lock (_lock)
         {
+            Analyses++;
             for (var b = 0; b < _bandCount; b++)
             {
-                _latest[b] = _smoothed[b];
-                // A higher rise replaces the one held, and so does any rise once that one is stale.
-                if (_rose[b] && (_smoothed[b] >= _risePeak[b] || Analyses - _riseAt[b] >= RiseHold))
-                {
-                    _risePeak[b] = _smoothed[b];
-                    _riseAt[b] = Analyses;
-                }
+                // Never below the current reading: a steady tone that reads a hair lower than last
+                // time must not drop the bar by a whole decay step.
+                var before = _smoothed[b];
+                var reading = _readings[b];
+                _smoothed[b] = float.IsNaN(reading) ? before * Decay : Math.Max(reading, before * Decay);
+                if (_smoothed[b] > before) _rises[b].Add(_smoothed[b], Analyses);
             }
-            _published = Analyses;
         }
     }
 
@@ -239,9 +278,10 @@ public sealed class SpectrumAnalyzer
     /// The bars to draw, 0..1, lowest frequency first: the latest analysis, but no lower than the
     /// highest each band rose to since the previous call. A rise is what a reader that missed
     /// analyses would miss (a click among several analysed at once has decayed by the last); a fall
-    /// it can't miss, so a falling bar shows where it is now. A rise older than half a second is
-    /// dropped: nobody was reading then (the window was minimised), and showing it now would flash
-    /// a sound long past. Meant for one reader, which would otherwise take the other's rises.
+    /// it can't miss, so a falling bar shows where it is now. Only rises of the last half second
+    /// count: one older was made while nobody was reading (the window was minimised), and showing
+    /// it now would flash a sound long past. Meant for one reader, which would otherwise take the
+    /// other's rises.
     /// </summary>
     public float[] TakeBands()
     {
@@ -249,11 +289,7 @@ public sealed class SpectrumAnalyzer
         {
             var bands = new float[_bandCount];
             for (var b = 0; b < _bandCount; b++)
-            {
-                var rise = _published - _riseAt[b] < RiseHold ? _risePeak[b] : 0f;
-                _risePeak[b] = 0f;
-                bands[b] = Math.Max(_latest[b], rise);
-            }
+                bands[b] = Math.Max(_smoothed[b], _rises[b].Take(Analyses));
             return bands;
         }
     }
@@ -267,14 +303,11 @@ public sealed class SpectrumAnalyzer
         if (_geometry is { } g) Array.Clear(g.Ring);
         _ringPos = 0;
         _sinceLastFft = 0;
-        Analyses = 0;
-        Array.Clear(_smoothed);
         lock (_lock)
         {
-            Array.Clear(_latest);
-            Array.Clear(_risePeak);
-            Array.Clear(_riseAt);
-            _published = 0;
+            Analyses = 0;
+            Array.Clear(_smoothed);
+            foreach (var rises in _rises) rises.Clear();
         }
     }
 }

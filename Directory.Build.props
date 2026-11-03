@@ -6,7 +6,7 @@
     release tag all come from it. Bump it with every change (see CLAUDE.md).
   -->
   <PropertyGroup>
-    <Version>0.1.6</Version>
+    <Version>0.1.7</Version>
     <Product>Voice Recorder</Product>
     <Company>Lithic</Company>
     <Copyright>MIT License</Copyright>

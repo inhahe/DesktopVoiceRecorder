@@ -506,6 +506,27 @@ public class SpectrumAnalyzerTests
     }
 
     /// <summary>
+    /// A lower rise that came after a higher one still shows if the higher one has aged out by the
+    /// time of the read: what counts is the highest rise of the last half second.
+    /// </summary>
+    [Fact]
+    public void A_later_lower_rise_outlives_an_older_higher_one()
+    {
+        var a = new SpectrumAnalyzer();
+        const int hop = 48000 / SpectrumAnalyzer.UpdatesPerSecond;
+        a.Push(TestAudio.Sine(4 * hop, 1, 48000, 1000, 0.8f), 1, 48000);  // loud
+        a.Push(new float[12 * hop], 1, 48000);                             // falls below what the quieter sound reads
+        a.Push(TestAudio.Sine(4 * hop, 1, 48000, 1000, 0.1f), 1, 48000);  // a quieter sound (-18 dB) lifts it again
+        var afterQuiet = a.Analyses;
+        a.Push(new float[20 * hop], 1, 48000);                             // nobody reads: the loud rise ages out first
+        var shown = a.TakeBands().Max();
+        var latest = a.TakeBands().Max(); // rises taken: just the latest now
+        Assert.True(a.Analyses - afterQuiet < 30, "the read came within half a second of the quieter rise");
+        Assert.True(a.Analyses >= 4 + 30, "the read came over half a second after the loud rise");
+        Assert.True(shown > latest + 0.1f, $"the quieter sound's rise was lost: shown {shown}, latest {latest}");
+    }
+
+    /// <summary>
     /// Sound just after a reset (capture started or resumed) counts as much as sound later: the
     /// window starts as silence, so the first analyses come on the usual grid instead of waiting
     /// for a full window that would see the start only near its edge.

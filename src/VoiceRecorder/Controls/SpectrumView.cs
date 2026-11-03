@@ -6,8 +6,9 @@ namespace VoiceRecorder.App.Controls;
 
 /// <summary>
 /// The live frequency spectrum, drawn as bars. While <see cref="MeterView.IsActive"/> it reads the
-/// recorder's bands every frame and eases the drawn bars towards them, so the display stays smooth
-/// between the analyzer's (coarser) updates; when inactive the bars settle to nothing and drawing stops.
+/// recorder's bands every frame, raising the drawn bars to them at once and easing them down, so the
+/// display falls smoothly between the analyzer's updates; when inactive the bars settle to nothing
+/// and drawing stops.
 /// </summary>
 /// <remarks>
 /// The labels and the border pen are cached (see <see cref="MeterView"/>); the bars' gradient is
@@ -76,13 +77,15 @@ public sealed class SpectrumView : MeterView
         var targets = IsActive && Source is { } s ? s.TakeSpectrumBands() : [];
         var n = Source?.SpectrumBandCount ?? targets.Length;
         if (_display.Length != n) _display = new float[n];
-        // Ease covers that fraction of the way in a 60th of a second, whatever the frame rate.
+        // Falling, Ease covers that fraction of the way in a 60th of a second, whatever the frame
+        // rate. Rising, a bar goes up at once, as meters do: eased, a short sound would be drawn at
+        // a fraction of the height the analyzer gave it.
         var ease = (float)(1 - Math.Pow(1 - Ease, seconds * 60));
         var moving = false;
         for (var i = 0; i < n; i++)
         {
             var t = i < targets.Length ? targets[i] : 0f;
-            var next = _display[i] + (t - _display[i]) * ease;
+            var next = t > _display[i] ? t : _display[i] + (t - _display[i]) * ease;
             _display[i] = Math.Abs(t - next) < 0.002f ? t : next;
             if (_display[i] != t || t > 0) moving = true;
         }
