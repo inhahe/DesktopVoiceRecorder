@@ -109,10 +109,18 @@ public static class PlaybackSource
         if (ext is ".opus" or ".ogg" && OggOpusReader.TryOpen(path) is { } opus) return opus;
         if (ext == ".wav" && WavReader.TryOpen(path) is { } wav) return wav;
         var reader = new MediaFoundationReader(path);
-        // An .m4a cut off mid-recording plays, but Media Foundation can't say how long it is.
-        if (reader.Length == 0 && ext is ".m4a" or ".mp4" && Files.Mp4Fragments.Duration(path) is { } length)
-            return new KnownLength(reader, length);
-        return reader;
+        try
+        {
+            // An .m4a cut off mid-recording plays, but Media Foundation can't say how long it is.
+            if (reader.Length == 0 && ext is ".m4a" or ".mp4" && Files.Mp4Fragments.Duration(path) is { } length)
+                return new KnownLength(reader, length);
+            return reader;
+        }
+        catch
+        {
+            reader.Dispose(); // the fragments couldn't be read: the reader mustn't keep the file open
+            throw;
+        }
     }
 
     /// <summary>A reader with the length it couldn't find itself; the rest is the reader's.</summary>

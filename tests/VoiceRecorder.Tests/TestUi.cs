@@ -32,6 +32,7 @@ internal static class TestUi
             Dispatcher.Run();
         });
         thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true; // a body that hangs fails its test without keeping the test host alive
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "the test's UI thread didn't finish");
         if (failure is not null) ExceptionDispatchInfo.Throw(failure);

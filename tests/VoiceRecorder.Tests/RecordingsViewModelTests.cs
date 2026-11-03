@@ -66,6 +66,26 @@ public class RecordingsViewModelTests : IDisposable
         });
     }
 
+    /// <summary>
+    /// A copy an M4A's rewrite left when the app was ended mid-copy goes at the next listing, once
+    /// nothing has written to it for ten minutes; one being written (another instance's) stays.
+    /// </summary>
+    [Fact]
+    public void A_rewrite_copy_left_behind_is_removed_once_it_is_stale()
+    {
+        var stale = _dir.File("Take.m4a.remux");
+        var fresh = _dir.File("Other.m4a.remux");
+        File.WriteAllBytes(stale, [1, 2, 3]);
+        File.WriteAllBytes(fresh, [1, 2, 3]);
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+
+        var (files, error) = RecordingsViewModel.List(_dir.Path);
+        Assert.Null(error);
+        Assert.Empty(files); // neither is a recording
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(fresh));
+    }
+
     [Fact]
     public async Task Rename_refuses_a_name_windows_wont_take()
     {

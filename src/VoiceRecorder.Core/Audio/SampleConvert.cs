@@ -4,7 +4,7 @@ namespace VoiceRecorder.Audio;
 
 /// <summary>How a device lays out its samples.</summary>
 /// <param name="Channels">Samples per frame.</param>
-/// <param name="ContainerBits">Bits each sample takes: 8, 16, 24 or 32.</param>
+/// <param name="ContainerBits">Bits each sample takes: 16, 24 or 32.</param>
 /// <param name="IsFloat">32-bit IEEE float rather than integers.</param>
 public readonly record struct PcmLayout(int Channels, int ContainerBits, bool IsFloat);
 
@@ -64,7 +64,7 @@ public static class SampleConvert
         { ContainerBits: 16 } => BinaryPrimitives.ReadInt16LittleEndian(s) / 32768f,
         { ContainerBits: 24 } => ((s[0] | (s[1] << 8) | (s[2] << 16)) << 8 >> 8) / 8388608f,
         { ContainerBits: 32 } => BinaryPrimitives.ReadInt32LittleEndian(s) / 2147483648f,
-        _ => (s[0] - 128) / 128f, // 8-bit is unsigned
+        _ => throw new ArgumentOutOfRangeException(nameof(layout), $"{layout.ContainerBits}-bit samples"),
     };
 
     public static short ToInt16(float sample)

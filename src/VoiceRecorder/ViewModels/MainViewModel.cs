@@ -247,10 +247,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     };
 
     /// <summary>Says so when the processing asked for isn't the one had: Raw on a device without it, Exclusive refused.</summary>
-    public string? ProcessingNote =>
-        _recorder.ModeNote ?? (_recorder.RequestedMode == CaptureMode.Raw && _recorder.EffectiveMode != CaptureMode.Raw
-            ? $"{_recorder.CapturingFrom} has no raw mode, so standard processing is being used."
-            : null);
+    public string? ProcessingNote => _recorder.ModeNote;
 
     // --- the input prompt ---------------------------------------------------------------------
 

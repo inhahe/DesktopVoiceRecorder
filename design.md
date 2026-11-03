@@ -211,7 +211,8 @@ noticing.
   Communications category (Windows then applies its communications-mode effects, such as echo
   cancellation and Voice Clarity, where the driver or OS has them); Raw sets
   `AUDCLNT_STREAMOPTIONS_RAW`, but only on a device whose property store declares raw support.
-  Elsewhere it opens as Standard and `EffectiveMode` says so, which the window reports. A take
+  Elsewhere it opens as Standard, and the stream's `ModeNote` says so, as it does when Exclusive
+  falls back: the window shows that one note. A take
   keeps the mode it started with (`RequestedMode`).
 - **Errors are sorted into three kinds** (`WasapiCaptureStream.Translate`): a lost device
   (invalidated, not found, the endpoint failing to be created because it went or changed during
@@ -222,8 +223,11 @@ noticing.
   are undefined.
 - **Exclusive** (`CaptureMode.Exclusive`) opens the device for this app alone at the recording's
   rate (`OpenExclusive`), trying the recording's channel count and then the other, in 24-bit,
-  16-bit and 32-bit float layouts (plain and extensible formats both, since drivers recognise one
-  or the other). It is polled every 10 ms rather than event driven: an event-driven exclusive
+  32-bit integer (32 valid bits, and 24 valid bits in a 32-bit container, what most USB audio
+  interfaces take; written out byte by byte, since NAudio's constructor makes any 32-bit
+  extensible format float), 16-bit and 32-bit float layouts, plain and extensible formats both,
+  since drivers recognise one or the other. The same layouts are probed for the device's native
+  rates. It is polled every 10 ms rather than event driven: an event-driven exclusive
   buffer is a single device period (about 10 ms), which a busy moment overruns, while a polled one
   holds 200 ms like the shared stream's. What is waiting is read from the client's padding:
   `GetNextPacketSize` works for shared streams only. A layout the driver accepts when asked and
@@ -454,7 +458,8 @@ it runs at, so here it is read, not guessed.
   fails at once, and the whole copy runs on its own thread under a time limit (30 s plus a second
   per MB); past it, the take finishes as it is and the copy, should it ever end, leaves it alone.
   Whenever the rewrite doesn't happen, the take stays fragmented, which plays as well, and the log
-  says why.
+  says why. A copy left by an app ended mid-rewrite is deleted at a later listing of the folder,
+  once nothing has written to it for ten minutes (a rewrite under way writes all the time).
 
 ## The recordings list
 

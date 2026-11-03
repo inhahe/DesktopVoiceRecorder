@@ -34,9 +34,9 @@ format in Sound settings or to use Exclusive, which captures at the hardware's r
 
 Exclusive has its own limits:
 
-- It tries 24-bit and 16-bit integers and 32-bit float. A device whose hardware takes only 24 bits
-  in a 32-bit container, or only other layouts, is recorded shared, the window saying its hardware
-  doesn't run at the rate.
+- It tries 24-bit, 32-bit (also with 24 valid bits) and 16-bit integers and 32-bit float. A device
+  whose hardware takes only other layouts is recorded shared, the window saying its hardware
+  doesn't run at the rate. Only 16-bit has been tried on hardware.
 - It takes the microphone only when no other app is capturing from it (checked through the
   device's audio sessions), since Windows by default lets an exclusive stream cut off shared ones:
   measured, a shared recording in another instance of this app paused with "being used

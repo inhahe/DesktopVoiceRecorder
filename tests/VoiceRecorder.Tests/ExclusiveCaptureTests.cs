@@ -68,6 +68,28 @@ public class ExclusiveCaptureTests : IDisposable
         Assert.Equal(-0.5f, one[0]);
     }
 
+    /// <summary>
+    /// 24 valid bits in a 32-bit container (most USB audio interfaces) is offered as integer PCM:
+    /// NAudio's own constructor would have made any 32-bit extensible format float.
+    /// </summary>
+    [Fact]
+    public void Thirty_two_bit_integers_are_offered_with_24_and_32_valid_bits()
+    {
+        var formats = WasapiBackend.Formats(48000, new PcmLayout(2, 32, false)).ToList();
+        var extensible = formats.Where(f => f.Encoding == NAudio.Wave.WaveFormatEncoding.Extensible).ToList();
+        Assert.Equal(2, extensible.Count);
+        foreach (var (format, valid) in extensible.Zip(new[] { 32, 24 }))
+        {
+            using var bytes = new MemoryStream();
+            format.Serialize(new BinaryWriter(bytes));
+            var b = bytes.ToArray()[4..]; // NAudio writes the format's length first
+            Assert.Equal(32, BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(14))); // container
+            Assert.Equal(valid, BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(18))); // valid bits
+            Assert.Equal(new Guid("00000001-0000-0010-8000-00aa00389b71"), new Guid(b.AsSpan(24, 16))); // integer PCM
+            Assert.Equal(48000 * 2 * 4, format.AverageBytesPerSecond);
+        }
+    }
+
     [Fact]
     public void A_rate_the_hardware_runs_at_is_captured_as_it_is_only_when_exclusive()
     {

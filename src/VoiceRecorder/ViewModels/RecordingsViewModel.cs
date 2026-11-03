@@ -272,6 +272,29 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// Re-lists the folder in the background (see <see cref="BackgroundQuery"/>), then applies the
     /// result here, keeping items (and their selection) that are unchanged.
     /// </summary>
+    /// <summary>
+    /// Deletes the copies an M4A's rewrite as plain MP4 left when the app was ended mid-copy
+    /// (<c>*.m4a.remux</c>, as big as the take and listed nowhere), once nothing has written to them
+    /// for ten minutes: a rewrite under way, another instance's say, writes all the time.
+    /// </summary>
+    private static void RemoveLeftoverCopies(IEnumerable<FileInfo> files)
+    {
+        foreach (var file in files)
+        {
+            if (!file.Name.EndsWith(".m4a.remux", StringComparison.OrdinalIgnoreCase)) continue;
+            if (DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromMinutes(10)) continue;
+            try
+            {
+                file.Delete();
+                AppLog.Info($"Removed {file.FullName}, left by an M4A rewrite that never finished");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Tried again at the next listing.
+            }
+        }
+    }
+
     public void Refresh()
     {
         var folder = _folder;
@@ -287,13 +310,15 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// are compared ignoring case everywhere, so of two names that differ only in case (possible
     /// in a folder with case sensitivity turned on) one is listed.
     /// </summary>
-    private static (List<FileInfo> Files, string? Error) List(string folder)
+    internal static (List<FileInfo> Files, string? Error) List(string folder)
     {
         try
         {
             if (string.IsNullOrEmpty(folder)) return ([], null);
             if (!Directory.Exists(folder)) return ([], "This folder doesn't exist yet. It will be created when you record.");
-            var files = new DirectoryInfo(folder).EnumerateFiles()
+            var all = new DirectoryInfo(folder).EnumerateFiles().ToList();
+            RemoveLeftoverCopies(all);
+            var files = all
                 .Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension))
                 .DistinctBy(f => f.FullName, StringComparer.OrdinalIgnoreCase)
                 .ToList();

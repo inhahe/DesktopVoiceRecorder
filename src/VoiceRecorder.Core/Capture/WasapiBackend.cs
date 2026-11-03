@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
@@ -164,7 +165,7 @@ public sealed class WasapiBackend : IAudioBackend
         {
             foreach (var rate in AudioFormatSpec.SampleRateCandidates)
                 foreach (var ch in new[] { 1, 2 })
-                    foreach (var bits in new[] { 16, 24 })
+                    foreach (var bits in new[] { 16, 24, 32 })
                     {
                         if (!Formats(rate, new PcmLayout(ch, bits, false)).Any(f => SupportsExclusively(client, f))) continue;
                         rates.Add(rate);
@@ -179,7 +180,11 @@ public sealed class WasapiBackend : IAudioBackend
         return (rates.ToList(), channels);
     }
 
-    /// <summary>The ways of writing <paramref name="layout"/> a driver may recognise: the plain format, then the extensible one.</summary>
+    /// <summary>
+    /// The ways of writing <paramref name="layout"/> a driver may recognise: the plain format, then
+    /// the extensible one. 32-bit integers come as 32 valid bits and as 24 valid bits in a 32-bit
+    /// container, the layout most USB audio interfaces use; both read the same, left-justified.
+    /// </summary>
     internal static IEnumerable<WaveFormat> Formats(int sampleRate, PcmLayout layout)
     {
         if (layout.IsFloat)
@@ -189,7 +194,42 @@ public sealed class WasapiBackend : IAudioBackend
             yield break;
         }
         yield return new WaveFormat(sampleRate, layout.ContainerBits, layout.Channels);
-        yield return new WaveFormatExtensible(sampleRate, layout.ContainerBits, layout.Channels);
+        if (layout.ContainerBits < 32)
+        {
+            yield return new WaveFormatExtensible(sampleRate, layout.ContainerBits, layout.Channels);
+            yield break;
+        }
+        yield return IntegerExtensible(sampleRate, layout.Channels, validBits: 32);
+        yield return IntegerExtensible(sampleRate, layout.Channels, validBits: 24);
+    }
+
+    /// <summary>
+    /// A WAVEFORMATEXTENSIBLE for integer PCM in 32-bit containers holding <paramref name="validBits"/>,
+    /// written out byte by byte: NAudio's own constructor makes any 32-bit extensible format float.
+    /// </summary>
+    private static WaveFormat IntegerExtensible(int sampleRate, int channels, int validBits)
+    {
+        var bytes = new byte[40];
+        var w = bytes.AsSpan();
+        BinaryPrimitives.WriteUInt16LittleEndian(w, 0xFFFE); // WAVE_FORMAT_EXTENSIBLE
+        BinaryPrimitives.WriteUInt16LittleEndian(w[2..], (ushort)channels);
+        BinaryPrimitives.WriteInt32LittleEndian(w[4..], sampleRate);
+        BinaryPrimitives.WriteInt32LittleEndian(w[8..], sampleRate * channels * 4);
+        BinaryPrimitives.WriteUInt16LittleEndian(w[12..], (ushort)(channels * 4));
+        BinaryPrimitives.WriteUInt16LittleEndian(w[14..], 32);
+        BinaryPrimitives.WriteUInt16LittleEndian(w[16..], 22); // the extension's size
+        BinaryPrimitives.WriteUInt16LittleEndian(w[18..], (ushort)validBits);
+        BinaryPrimitives.WriteInt32LittleEndian(w[20..], channels == 1 ? 0x4 : 0x3); // front centre; front left and right
+        new Guid("00000001-0000-0010-8000-00aa00389b71").TryWriteBytes(w[24..]); // KSDATAFORMAT_SUBTYPE_PCM
+        var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try
+        {
+            return WaveFormat.MarshalFromPtr(handle.AddrOfPinnedObject());
+        }
+        finally
+        {
+            handle.Free();
+        }
     }
 
     /// <summary>Whether the driver takes <paramref name="format"/> in exclusive mode; it is only asked, nothing is opened.</summary>
@@ -203,13 +243,21 @@ public sealed class WasapiBackend : IAudioBackend
         {
             return false;
         }
+        catch (COMException e) when (e.HResult != AudioClientErrors.ExclusiveModeNotAllowed)
+        {
+            // Any other refusal means not this format. A device that has gone fails the shared open
+            // that follows too, and is reported as lost there.
+            return false;
+        }
     }
 
     public ICaptureStream Open(string deviceId, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink)
     {
         var option = _inputs.FirstOrDefault(o => o.Id == deviceId);
-        return new WasapiCaptureStream(deviceId, option?.Name ?? deviceId, sampleRate, channels,
-            CaptureModes.Effective(mode, option?.RawSupported ?? false), sink);
+        var name = option?.Name ?? deviceId;
+        var effective = CaptureModes.Effective(mode, option?.RawSupported ?? false);
+        var note = mode == CaptureMode.Raw && effective != CaptureMode.Raw ? $"{name} has no raw mode, so standard processing is being used." : null;
+        return new WasapiCaptureStream(deviceId, name, sampleRate, channels, effective, sink, note);
     }
 
     public void Dispose()
@@ -239,11 +287,14 @@ internal sealed class WasapiCaptureStream : ICaptureStream
     private volatile bool _stopping;
     private Exception? _openError;
 
-    public WasapiCaptureStream(string deviceId, string deviceName, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink)
+    /// <param name="modeNote">Why <paramref name="mode"/> isn't what was asked for, when it was already settled (Raw on a device without it).</param>
+    public WasapiCaptureStream(string deviceId, string deviceName, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink,
+        string? modeNote = null)
     {
         DeviceId = deviceId;
         DeviceName = deviceName;
         EffectiveMode = mode;
+        ModeNote = modeNote;
         _thread = new Thread(() => Run(sampleRate, channels, sink))
         {
             Name = "wasapi-capture",
@@ -404,8 +455,10 @@ internal sealed class WasapiCaptureStream : ICaptureStream
         // Windows gives exclusive streams priority over shared ones by default: taking the device
         // would cut off an app already recording from it (a call, say), so it isn't taken then.
         if (InUseByAnotherApp(device)) return (null, null, $"{DeviceName} is in use by another app");
-        var layouts = (channels == 1 ? [1, 2] : new[] { 2, 1 })
-            .SelectMany(ch => new[] { new PcmLayout(ch, 24, false), new PcmLayout(ch, 16, false), new PcmLayout(ch, 32, true) });
+        var layouts = (channels == 1 ? [1, 2] : new[] { 2, 1 }).SelectMany(ch => new[]
+        {
+            new PcmLayout(ch, 24, false), new PcmLayout(ch, 32, false), new PcmLayout(ch, 16, false), new PcmLayout(ch, 32, true),
+        });
         var client = device.CreateAudioClient();
         int? refused = null; // what Initialize said of a layout IsFormatSupported had accepted
         try
