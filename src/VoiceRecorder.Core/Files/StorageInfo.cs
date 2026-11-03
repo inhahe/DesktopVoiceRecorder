@@ -21,6 +21,22 @@ public static partial class StorageInfo
         return GetDiskFreeSpaceEx(probe, out var available, out _, out _) ? (long)available : 0;
     }
 
+    /// <summary>
+    /// The file's size in bytes, or null when it can't be read: gone, or on a drive that can't be
+    /// reached. Never throws for either. Blocks like any file-system call: keep it off the UI thread.
+    /// </summary>
+    public static long? FileLength(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null; // FileNotFoundException included
+        }
+    }
+
     /// <summary>Seconds of audio in <paramref name="spec"/> that fit in <paramref name="freeBytes"/>.</summary>
     public static long AvailableSeconds(long freeBytes, AudioFormatSpec spec) =>
         freeBytes / Math.Max(1, spec.BytesPerSecond());

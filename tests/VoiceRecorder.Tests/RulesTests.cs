@@ -267,6 +267,16 @@ public class StorageTests
     }
 
     [Fact]
+    public void A_files_length_is_null_when_it_cant_be_read()
+    {
+        using var dir = new TestAudio.TempDir();
+        var path = dir.File("three.bin");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        Assert.Equal(3, StorageInfo.FileLength(path));
+        Assert.Null(StorageInfo.FileLength(dir.File("missing.bin")));
+    }
+
+    [Fact]
     public void Free_space_of_a_folder_that_does_not_exist_yet_is_its_drives()
     {
         var missing = Path.Combine(Path.GetTempPath(), "does-not-exist-" + Guid.NewGuid(), "deeper");

@@ -26,6 +26,7 @@ public abstract class MeterView : FrameworkElement
         nameof(IsActive), typeof(bool), typeof(MeterView), new PropertyMetadata(false, (d, _) => ((MeterView)d).Wake()));
 
     private bool _rendering;
+    private TimeSpan _lastFrame;
 
     protected MeterView()
     {
@@ -60,13 +61,12 @@ public abstract class MeterView : FrameworkElement
     protected abstract void ClearCache();
 
     /// <summary>
-    /// Advances the meter by a frame, at <paramref name="renderingTime"/>; returns whether anything
-    /// is still moving. Once the meter is inactive and nothing moves, frames stop.
+    /// Advances the meter by <paramref name="seconds"/> (since the previous frame, never 0, at most
+    /// a quarter of a second); returns whether anything is still moving. Once the meter is inactive
+    /// and nothing moves, frames stop. Movement must be in seconds, not frames, or the meter would
+    /// run faster on a 144 Hz display than on a 60 Hz one.
     /// </summary>
-    protected abstract bool OnFrame(TimeSpan renderingTime);
-
-    /// <summary>Frames are about to start again after a pause.</summary>
-    protected virtual void OnWake() { }
+    protected abstract bool OnFrame(double seconds);
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
@@ -87,7 +87,7 @@ public abstract class MeterView : FrameworkElement
     {
         if (_rendering || !IsLoaded) return;
         _rendering = true;
-        OnWake();
+        _lastFrame = TimeSpan.Zero;
         CompositionTarget.Rendering += Frame;
     }
 
@@ -100,7 +100,11 @@ public abstract class MeterView : FrameworkElement
 
     private void Frame(object? sender, EventArgs e)
     {
-        var moving = OnFrame(((RenderingEventArgs)e).RenderingTime);
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        var seconds = _lastFrame == TimeSpan.Zero ? 1 / 60.0 : Math.Min((now - _lastFrame).TotalSeconds, 0.25);
+        if (seconds <= 0) return; // WPF can raise Rendering more than once for one frame
+        _lastFrame = now;
+        var moving = OnFrame(seconds);
         InvalidateVisual();
         if (!IsActive && !moving) Sleep();
     }

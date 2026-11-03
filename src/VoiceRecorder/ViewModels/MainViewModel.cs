@@ -225,6 +225,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public string? CapturingFromText => _recorder.State switch
     {
         RecorderState.Recording when _recorder.CapturingFrom is { } d => $"Recording from {d}",
+        RecorderState.Recording or RecorderState.Monitoring when _recorder.RetryingInput =>
+            $"Reconnecting to {InputDevices.DisplayName(_recorder.Input)}…",
         RecorderState.Recording when _recorder.PausedForInput => $"Waiting for {InputDevices.DisplayName(_recorder.Input)}",
         RecorderState.Monitoring when _recorder.CapturingFrom is { } d => $"Monitoring {d}",
         RecorderState.Monitoring when _recorder.InputProblem is { } problem && !InputMissing =>
@@ -291,7 +293,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void SyncPrompt()
     {
-        var waiting = _recorder.PausedForInput;
+        // While another try at a listed device is due, asking (and the alert that comes with it)
+        // would be premature: the status line says it is reconnecting instead.
+        var waiting = _recorder.PausedForInput && !_recorder.RetryingInput;
         switch (_prompt)
         {
             case PromptKind.None when waiting:
@@ -456,17 +460,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             _recorder.StartRecording(spec, path);
         }
-        catch (Exception e) when (e is InputUnavailableException || e is CaptureDeviceLostException && InputMissing)
+        catch (Exception e) when (e is InputUnavailableException or CaptureDeviceLostException)
         {
-            RequireInput(Record); // unplugged between the check and the open
-            return;
-        }
-        catch (CaptureDeviceLostException e)
-        {
-            // Still listed: the list may not have caught up with an unplug yet, or the device is
-            // attached and failing. Either way "plug it in" isn't the remedy; saying what happened is.
-            AppLog.Error($"Starting a recording to {path} failed", e);
-            _view?.ShowError("Recording failed", $"{e.Message} Try again in a moment.");
+            // Unplugged between the check and the open. (One lost during the open but still listed
+            // doesn't throw: the take starts paused for it and the open is retried.)
+            RequireInput(Record);
             return;
         }
         catch (MicrophoneAccessDeniedException e)
@@ -526,7 +524,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         else if (name is not null)
         {
             var clipped = report.ClippedSamples > 0 ? " — the audio clipped; try a lower gain" : "";
-            SetStatus($"Saved {name} ({StorageInfo.FormatClock(report.Duration)}, {StorageInfo.FormatBytes(report.Bytes)}){clipped}",
+            var size = report.Bytes is { } bytes ? $", {StorageInfo.FormatBytes(bytes)}" : ""; // unknown: left out
+            SetStatus($"Saved {name} ({StorageInfo.FormatClock(report.Duration)}{size}){clipped}",
                 error: report.ClippedSamples > 0, file: report.File);
         }
         else
@@ -799,11 +798,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             if (_recorder.CurrentFile is { } f)
             {
-                _sizeQuery.Run(() => SafeLength(f), length =>
+                _sizeQuery.Run(f, () => StorageInfo.FileLength(f), length =>
                 {
-                    if (_recorder.CurrentFile != f) return; // the take ended meanwhile
-                    LiveFileText = $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(length)}";
-                    Recordings.UpdateRecordingSize(length);
+                    // Skipped when the take ended meanwhile, and when the size couldn't be read (the
+                    // drive dropped): the last size stays up rather than a false 0.
+                    if (_recorder.CurrentFile != f || length is not { } bytes) return;
+                    LiveFileText = $"{Path.GetFileName(f)} · {StorageInfo.FormatBytes(bytes)}";
+                    Recordings.UpdateRecordingSize(bytes);
                 });
             }
             else
@@ -813,18 +814,6 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         if (_ticks % 50 == 0) Setup.RefreshStorage();
         if (_recorder.State is RecorderState.Idle && !IsClipping) _tick.Stop();
-    }
-
-    private static long SafeLength(string path)
-    {
-        try
-        {
-            return new FileInfo(path).Length;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
     }
 
     public void Dispose()

@@ -28,8 +28,8 @@ public enum RecorderState
 /// after a failure partway: the part before it was kept.</param>
 /// <param name="ClippedSamples">Samples that were at or beyond full scale.</param>
 /// <param name="Duration">Length of the audio written.</param>
-/// <param name="Bytes">The file's size, read where the take was finished (off the UI thread, for a normal stop); 0 without a file.</param>
-public sealed record StopReport(string? File, string? Error, long ClippedSamples, TimeSpan Duration, long Bytes = 0);
+/// <param name="Bytes">The file's size, read where the take was finished (off the UI thread, for a normal stop); null without a file, or when it couldn't be read.</param>
+public sealed record StopReport(string? File, string? Error, long ClippedSamples, TimeSpan Duration, long? Bytes = null);
 
 /// <summary>
 /// Owns the recording: which input it captures from, what happens when that input goes, pausing,
@@ -129,6 +129,7 @@ public sealed class Recorder : IDisposable
             _input = value;
             _flakyCount = 0;
             _retries = 0;
+            StopRetrying();
             SyncInput();
             StateChanged?.Invoke();
         }
@@ -165,6 +166,12 @@ public sealed class Recorder : IDisposable
 
     /// <summary>Why the input pause happened, for the prompt: the device's own error when there was one.</summary>
     public string? InputProblem { get; private set; }
+
+    /// <summary>
+    /// The device is listed but failed to open, and another try is due shortly. Asking the user
+    /// would be premature: the window says it is reconnecting instead, until the tries run out.
+    /// </summary>
+    public bool RetryingInput { get; private set; }
 
     /// <summary>The file being written, while recording or saving.</summary>
     public string? CurrentFile { get; private set; }
@@ -226,21 +233,33 @@ public sealed class Recorder : IDisposable
     /// <summary>
     /// Starts a take into <paramref name="path"/>, an existing empty file the caller reserved (see
     /// <see cref="FileNaming.ReserveUniqueFile"/>). Stops monitoring first if it was on. If the take
-    /// can't start, the reservation is removed again, so nothing is left behind.
+    /// can't start, the reservation is removed again, so nothing is left behind. A device that is
+    /// listed but fails to open as a lost one (just plugged in, its endpoint still being built)
+    /// starts the take paused for it, with the open retried as mid-take (see <see cref="LostDuringOpen"/>).
     /// </summary>
     /// <exception cref="InputUnavailableException">The chosen input isn't attached. Nothing is recorded in its place.</exception>
+    /// <exception cref="CaptureDeviceLostException">The device went during the open, and isn't listed any more.</exception>
     /// <exception cref="MicrophoneAccessDeniedException">Windows' privacy settings block the microphone.</exception>
     public void StartRecording(AudioFormatSpec spec, string path)
     {
         if (State is RecorderState.Recording or RecorderState.Saving) throw new InvalidOperationException("Already recording.");
         CaptureEngine? engine = null;
+        InputOption target;
+        CaptureDeviceLostException? lost = null;
         try
         {
-            var target = InputDevices.Effective(Inputs, _input) ?? throw new InputUnavailableException(_input);
+            target = InputDevices.Effective(Inputs, _input) ?? throw new InputUnavailableException(_input);
             if (State == RecorderState.Monitoring) StopMonitoring();
             // The engine starts the encoder on its own thread, and throws here if that fails.
             engine = NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path));
-            _stream = _backend.Open(target.Id, spec.SampleRate, spec.Channels, CaptureMode, engine);
+            try
+            {
+                _stream = _backend.Open(target.Id, spec.SampleRate, spec.Channels, CaptureMode, engine);
+            }
+            catch (CaptureDeviceLostException e) when (Inputs.Any(o => o.Id == target.Id))
+            {
+                lost = e;
+            }
         }
         catch
         {
@@ -252,15 +271,18 @@ public sealed class Recorder : IDisposable
         _lastOpen = DateTime.UtcNow;
         _flakyCount = 0;
         _retries = 0;
+        StopRetrying();
         _takeMode = CaptureMode;
         CurrentFile = path;
         CurrentSpec = spec;
         _takeDirectory = Path.GetDirectoryName(path);
-        IsPaused = PausedForInput = false;
+        IsPaused = PausedForInput = lost is not null;
         InputProblem = null;
         State = RecorderState.Recording;
+        if (lost is not null) LostDuringOpen(target, lost);
         _diskTimer.Change(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
         StateChanged?.Invoke();
+        if (lost is not null) InputPauseChanged?.Invoke(true);
     }
 
     /// <summary>
@@ -269,9 +291,10 @@ public sealed class Recorder : IDisposable
     /// </summary>
     private static void DeleteIfEmpty(string path)
     {
+        if (StorageInfo.FileLength(path) != 0) return; // data in it, gone, or unreadable
         try
         {
-            if (File.Exists(path) && new FileInfo(path).Length == 0) File.Delete(path);
+            File.Delete(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -392,8 +415,8 @@ public sealed class Recorder : IDisposable
     /// <param name="rate">The take's sample rate, which turns the frames captured into its length.</param>
     /// <returns>
     /// The report: the file only if it holds something (a take that captured nothing was discarded,
-    /// and one that failed before writing anything leaves an empty file, which is removed), its size,
-    /// and the error, if any.
+    /// and one that failed before writing anything leaves an empty file, which is removed), its size
+    /// when it could be read, and the error, if any.
     /// </returns>
     private static StopReport FinishTake(CaptureEngine engine, Exception? failure, string path, int rate)
     {
@@ -410,21 +433,15 @@ public sealed class Recorder : IDisposable
         var clipped = engine.ClippedSamples;
         engine.Dispose();
         if (error is not null) DeleteIfEmpty(path);
-        long bytes = 0;
-        try
-        {
-            bytes = File.Exists(path) ? new FileInfo(path).Length : -1;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Unreadable, but there: reported as kept, size unknown.
-        }
-        return new StopReport(bytes >= 0 ? path : null, error?.Message, clipped, duration, Math.Max(0, bytes));
+        // There but unreadable (the drive just dropped, say) still counts as kept, its size unknown.
+        var kept = File.Exists(path);
+        return new StopReport(kept ? path : null, error?.Message, clipped, duration, kept ? StorageInfo.FileLength(path) : null);
     }
 
     /// <summary>Back to idle once a take is over.</summary>
     private void ClearTake()
     {
+        StopRetrying();
         _engine = null;
         CurrentFile = null;
         CurrentSpec = null;
@@ -439,7 +456,9 @@ public sealed class Recorder : IDisposable
     /// <summary>
     /// Opens the input for the meters without recording, so gain can be set before a take. Waits
     /// for the input if it isn't attached, including when it goes between the device list and the
-    /// open; any other failure to open is thrown.
+    /// open. One that is listed but fails to open as a lost device is retried (see
+    /// <see cref="LostDuringOpen"/>), with the reason in <see cref="InputProblem"/>. Any other
+    /// failure to open is thrown.
     /// </summary>
     public void StartMonitoring(int sampleRate, int channels)
     {
@@ -451,6 +470,7 @@ public sealed class Recorder : IDisposable
         InputProblem = null;
         _flakyCount = 0;
         _retries = 0;
+        StopRetrying();
         var target = InputDevices.Effective(Inputs, _input);
         if (target is not null)
         {
@@ -477,6 +497,7 @@ public sealed class Recorder : IDisposable
     public void StopMonitoring()
     {
         if (State != RecorderState.Monitoring) return;
+        StopRetrying();
         CloseStream();
         _engine?.Dispose();
         _engine = null;
@@ -554,6 +575,7 @@ public sealed class Recorder : IDisposable
             _stream = _backend.Open(target.Id, rate, channels, mode, _engine);
             _lastOpen = DateTime.UtcNow;
             _retries = 0;
+            StopRetrying(); // one still pending would reopen later, past the flaky limit say
             InputProblem = null;
             return true;
         }
@@ -584,17 +606,27 @@ public sealed class Recorder : IDisposable
             return;
         }
         InputProblem = e.Message;
-        if (_retries++ < RetryLimit) _retryTimer.Change(_retryDelay, Timeout.InfiniteTimeSpan);
+        if (_retries++ < RetryLimit)
+        {
+            RetryingInput = true;
+            _retryTimer.Change(_retryDelay, Timeout.InfiniteTimeSpan);
+        }
     }
 
     /// <summary>The retry <see cref="LostDuringOpen"/> scheduled: opens again if capture is still waiting for the device.</summary>
     private void RetryOpen()
     {
-        if (_disposed) return;
+        if (_disposed || !RetryingInput) return; // cancelled after the timer fired
+        RetryingInput = false;
         var waiting = State == RecorderState.Recording ? PausedForInput : State == RecorderState.Monitoring && _stream is null;
-        if (!waiting) return;
-        SyncInput();
-        StateChanged?.Invoke();
+        if (waiting) SyncInput();
+        StateChanged?.Invoke(); // also when the retries are used up: the prompt can come up now
+    }
+
+    private void StopRetrying()
+    {
+        _retryTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        RetryingInput = false;
     }
 
     private void PauseCapture(bool forInput, string? problem)
@@ -651,6 +683,7 @@ public sealed class Recorder : IDisposable
         var reopened = _flakyCount < FlakyLimit && target is not null && TryOpen(target);
         if (!reopened)
         {
+            if (_flakyCount >= FlakyLimit) StopRetrying(); // given up on: no retry reopens it behind the limit
             var problem = _flakyCount >= FlakyLimit ? error.Message : InputProblem;
             if (State == RecorderState.Recording)
             {

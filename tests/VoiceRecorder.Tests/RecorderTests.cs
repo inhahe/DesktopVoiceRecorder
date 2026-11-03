@@ -144,15 +144,21 @@ public class RecorderTests : IDisposable
     public RecorderTests()
     {
         _backend.SetInputs(Mic, Webcam);
-        _recorder = new Recorder(_backend, (spec, path) =>
-        {
-            var e = new FakeEncoder(spec, path);
-            _encoders.Add(e);
-            return e;
-        }, a => { lock (_posted) _posted.Enqueue(a); }, _ => _freeBytes);
+        _recorder = NewRecorder();
         _recorder.Stopped += _stops.Add;
         _recorder.InputPauseChanged += _inputPauses.Add;
     }
+
+    /// <summary>A recorder on the fixture's backend, encoders, post queue and free space.</summary>
+    private Recorder NewRecorder(TimeSpan? retryDelay = null) => new(_backend, (spec, path) =>
+    {
+        var e = new FakeEncoder(spec, path);
+        _encoders.Add(e);
+        return e;
+    }, a => { lock (_posted) _posted.Enqueue(a); }, _ => _freeBytes, retryDelay);
+
+    /// <summary>A recorder whose retries of a listed device come quickly.</summary>
+    private Recorder QuickRetrying() => NewRecorder(TimeSpan.FromMilliseconds(20));
 
     public void Dispose()
     {
@@ -614,14 +620,6 @@ public class RecorderTests : IDisposable
         Assert.Null(_recorder.InputProblem);
     }
 
-    /// <summary>A recorder whose retries of a listed device come quickly.</summary>
-    private Recorder QuickRetrying() => new(_backend, (spec, path) =>
-    {
-        var e = new FakeEncoder(spec, path);
-        _encoders.Add(e);
-        return e;
-    }, a => { lock (_posted) _posted.Enqueue(a); }, _ => long.MaxValue, retryDelay: TimeSpan.FromMilliseconds(20));
-
     /// <summary>
     /// An open that fails as a lost device while the device is still listed (its endpoint being
     /// rebuilt) is tried again by itself: the device list won't change to prompt a retry.
@@ -665,6 +663,94 @@ public class RecorderTests : IDisposable
         recorder.Input = InputSelection.Of(Mic);
         Assert.False(recorder.IsPaused);
         recorder.StopNow();
+    }
+
+    /// <summary>
+    /// Record just after the device was plugged in, its endpoint still being built: the take starts
+    /// paused for it, without asking while another try is due, and goes on when the retry opens it.
+    /// </summary>
+    [Fact]
+    public void A_take_whose_listed_device_is_lost_during_the_open_starts_paused_and_retries()
+    {
+        using var recorder = QuickRetrying();
+        recorder.Input = InputSelection.Of(Mic);
+        var pauses = new List<bool>();
+        recorder.InputPauseChanged += pauses.Add;
+        _backend.FailNextOpen = new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured.");
+        var path = _dir.File("just-plugged.wav");
+        File.WriteAllText(path, "");
+        recorder.StartRecording(Spec, path); // doesn't throw
+        Assert.True(recorder.IsRecording);
+        Assert.True(recorder.PausedForInput);
+        Assert.True(recorder.RetryingInput); // so the window says it is reconnecting rather than asking
+        Pump(() => !recorder.IsPaused);
+        Assert.False(recorder.RetryingInput);
+        Assert.Equal([true, false], pauses);
+        recorder.StopNow();
+    }
+
+    /// <summary>Once the tries run out the device is reported, and the prompt can ask.</summary>
+    [Fact]
+    public void Retrying_ends_when_the_tries_run_out()
+    {
+        using var recorder = QuickRetrying();
+        recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("never-opens.wav");
+        File.WriteAllText(path, "");
+        _backend.FailOpens(new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured."), 100);
+        recorder.StartRecording(Spec, path);
+        Assert.True(recorder.RetryingInput);
+        Pump(() => !recorder.RetryingInput);
+        Assert.True(recorder.PausedForInput);
+        Assert.Contains("reconfigured", recorder.InputProblem);
+        _backend.FailOpens(null, 0);
+        recorder.StopNow();
+    }
+
+    /// <summary>
+    /// A retry still pending when the device opened by other means is cancelled: firing later, it
+    /// would reopen a device the flaky-device limit had just given up on.
+    /// </summary>
+    [Fact]
+    public void A_successful_open_cancels_a_pending_retry()
+    {
+        using var recorder = NewRecorder(TimeSpan.FromMilliseconds(150));
+        recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured.");
+        recorder.StartMonitoring(48000, 1);
+        Assert.True(recorder.RetryingInput);
+        _backend.SetInputs(Mic, Webcam); // a list change opens it first
+        Pump();
+        Assert.NotNull(_backend.Live);
+        Assert.False(recorder.RetryingInput);
+        for (var i = 0; i < 3; i++)
+        {
+            _backend.Live!.Lose();
+            Pump();
+        }
+        Assert.Null(_backend.Live); // given up on
+        Thread.Sleep(300);
+        Pump();
+        Assert.Null(_backend.Live); // and nothing reopened it behind the limit
+    }
+
+    /// <summary>The spectrum is only a display: if it fails, the take goes on without it.</summary>
+    [Fact]
+    public void A_failing_spectrum_doesnt_end_the_take()
+    {
+        // 1 kHz is too low a rate for the analyzer's 48 bands, so its first push throws.
+        var spec = Spec with { SampleRate = 1000 };
+        _recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("low-rate.wav");
+        File.WriteAllText(path, "");
+        _recorder.StartRecording(spec, path);
+        _backend.Live!.Push(500);
+        _backend.Live.Push(500);
+        Pump(() => _encoders.Last().Frames >= 1000 || !_recorder.IsRecording);
+        Assert.True(_recorder.IsRecording, "the take ended");
+        var report = Stop();
+        Assert.Null(report.Error);
+        Assert.Equal(path, report.File);
     }
 
     [Fact]

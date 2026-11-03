@@ -97,6 +97,26 @@ public class SetupViewModelTests : IDisposable
         Assert.Equal(fresh, setup.BaseName);
     }
 
+    /// <summary>
+    /// Picking the entry the box already shows changes no text, so only the pick itself can say the
+    /// name is now the user's.
+    /// </summary>
+    [Fact]
+    public void Picking_the_name_already_shown_makes_it_the_users()
+    {
+        var settings = Settings();
+        settings.RememberBaseName("Interview");
+        var setup = Make(settings);
+        setup.RefreshAutoName(); // the ▾ list opening renews the box to the list's fresh entry
+        var fresh = setup.NameChoices[0].Value;
+        Assert.Equal(fresh, setup.BaseName);
+        setup.PickName(fresh);
+        var before = settings.DefaultSpec(Catalog);
+        settings.ReuseLastFilename = true;
+        setup.OnSettingsChanged(before);
+        Assert.Equal(fresh, setup.BaseName); // not replaced by the remembered "Interview"
+    }
+
     [Fact]
     public void A_settings_change_keeps_a_typed_name()
     {

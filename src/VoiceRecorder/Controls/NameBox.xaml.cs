@@ -61,6 +61,12 @@ public partial class NameBox : UserControl
     /// <summary>The full list is about to open: a chance to bring its fresh timestamp up to date.</summary>
     public event EventHandler? DropDownOpening;
 
+    /// <summary>
+    /// A name was picked from the list. Raised even when it is the text already in the box, which
+    /// the <see cref="Text"/> binding can't report: the pick still makes it the user's choice.
+    /// </summary>
+    public event EventHandler<string>? Picked;
+
     private IEnumerable<NameChoice> AllChoices => Choices?.OfType<NameChoice>() ?? [];
 
     private void OnDropClick(object sender, RoutedEventArgs e)
@@ -108,6 +114,7 @@ public partial class NameBox : UserControl
         Text = choice.Value;
         Box.CaretIndex = Box.Text.Length;
         _picking = false;
+        Picked?.Invoke(this, choice.Value);
         Box.Focus();
     }
 

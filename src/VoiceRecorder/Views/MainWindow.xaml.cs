@@ -40,6 +40,7 @@ public partial class MainWindow : Window, IMainView
             _vm.Setup.RefreshAutoName();
         };
         NameBox.DropDownOpening += (_, _) => _vm.Setup.RefreshAutoName();
+        NameBox.Picked += (_, name) => _vm.Setup.PickName(name);
         _vm.Recorder.Stopped += _ =>
         {
             // A close asked for while the take was being finalised happens once it is saved.

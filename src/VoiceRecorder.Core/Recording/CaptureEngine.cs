@@ -45,6 +45,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     private Exception? _result;
     private volatile bool _discard;
     private bool _completed;
+    private bool _analyzerFailed; // the processing thread's own
 
     /// <summary>Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.</summary>
     /// <param name="sampleRate">Frames per second of the audio that will arrive.</param>
@@ -148,7 +149,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
                     Interlocked.Exchange(ref _lastClipTicks, Environment.TickCount64);
                 }
                 _meter.Add(samples, Channels);
-                _analyzer.Push(samples, Channels, SampleRate);
+                PushToAnalyzer(samples);
                 _encoder?.Encode(samples);
                 Interlocked.Add(ref _frames, length / Channels);
             }
@@ -202,6 +203,24 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     {
         _analyzer.Reset();
         _meter.Reset();
+    }
+
+    /// <summary>
+    /// Feeds the spectrum, which is only a display: if it fails, the take goes on without it rather
+    /// than ending as though the file couldn't be written.
+    /// </summary>
+    private void PushToAnalyzer(ReadOnlySpan<float> samples)
+    {
+        if (_analyzerFailed) return;
+        try
+        {
+            _analyzer.Push(samples, Channels, SampleRate);
+        }
+        catch (Exception e)
+        {
+            _analyzerFailed = true;
+            AppLog.Error("The spectrum analyzer failed; capture carries on without it", e);
+        }
     }
 
     /// <summary>

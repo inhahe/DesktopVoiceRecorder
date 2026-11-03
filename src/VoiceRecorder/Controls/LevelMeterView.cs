@@ -31,7 +31,6 @@ public sealed class LevelMeterView : MeterView
     private float[] _level = [FloorDb];
     private float[] _hold = [FloorDb];
     private double[] _holdAge = [0];
-    private TimeSpan _last;
     private FormattedText[]? _tickLabels;
     private FormattedText[]? _channelLabels;
     private Pen? _holdPen;
@@ -60,14 +59,8 @@ public sealed class LevelMeterView : MeterView
         _holdPen = null;
     }
 
-    protected override void OnWake() => _last = TimeSpan.Zero;
-
-    protected override bool OnFrame(TimeSpan now)
+    protected override bool OnFrame(double dt)
     {
-        var dt = _last == TimeSpan.Zero ? 1 / 60.0 : Math.Clamp((now - _last).TotalSeconds, 0, 0.25);
-        _last = now;
-        if (dt == 0) return true; // the same frame reported twice
-
         var peaks = IsActive && Source is { } s ? s.TakePeaks() : [];
         var channels = peaks.Length > 0 ? peaks.Length : Math.Max(1, Channels);
         if (_level.Length != channels)

@@ -223,7 +223,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     public void Refresh()
     {
         var folder = _folder;
-        _listing.Run(() => List(folder), listed =>
+        _listing.Run(folder, () => List(folder), listed =>
         {
             Error = listed.Error;
             Apply(listed.Files);

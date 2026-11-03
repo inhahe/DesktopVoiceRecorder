@@ -30,7 +30,6 @@ public sealed class SetupViewModel : ViewModelBase
     private string _baseName = "";
     private string? _autoName;
     private bool _nameIsAppChoice;
-    private bool _renaming;
     private readonly BackgroundQuery _nameQuery = new("Looking up the next file name");
     private readonly BackgroundQuery _storageQuery = new("Reading the free space");
     private (string BaseName, string Extension, string Folder)? _resolvedFor;
@@ -67,34 +66,32 @@ public sealed class SetupViewModel : ViewModelBase
 
     // --- the name ---------------------------------------------------------------------
 
+    /// <summary>The name in the box; set here, it is the user's (typed, or bound from the box).</summary>
     public string BaseName
     {
         get => _baseName;
-        set
-        {
-            if (!Set(ref _baseName, value)) return;
-            if (!_renaming)
-            {
-                _nameIsAppChoice = false;
-                // Picking the ▾ list's fresh timestamp makes it a timestamp name again.
-                if (value == _freshChoice) _autoName = value;
-            }
-            RaiseNameDerived();
-        }
+        set => SetName(value, byUser: true);
     }
 
-    /// <summary>Sets the name as the app, rather than the user, choosing it; whose choice it is stays as it was.</summary>
-    private void Rename(string value)
+    /// <summary>
+    /// The user picked <paramref name="value"/> from the ▾ list. Said separately from the box's text
+    /// because a pick of what the box already holds changes no text, yet still makes it the user's.
+    /// </summary>
+    public void PickName(string value) => SetName(value, byUser: true);
+
+    /// <param name="byUser">
+    /// The user's choice (typed or picked), which a Settings change keeps; else the app's own (a
+    /// reset, or a timestamp renewed), which leaves whose choice the name is as it was.
+    /// </param>
+    private void SetName(string value, bool byUser)
     {
-        _renaming = true;
-        try
+        if (byUser)
         {
-            BaseName = value;
+            _nameIsAppChoice = false;
+            // Picking the ▾ list's fresh timestamp makes it a timestamp name again.
+            if (value == _freshChoice) _autoName = value;
         }
-        finally
-        {
-            _renaming = false;
-        }
+        if (Set(ref _baseName, value, nameof(BaseName))) RaiseNameDerived();
     }
 
     /// <summary>Why the name can't be used, or null.</summary>
@@ -126,7 +123,7 @@ public sealed class SetupViewModel : ViewModelBase
     {
         if (IsLocked || NameError is not null) return;
         var lookup = NameLookup();
-        _nameQuery.Run(
+        _nameQuery.Run(lookup,
             () => FileNaming.NextAvailableName(lookup.BaseName, lookup.Extension, n => _fileExists(Path.Combine(lookup.Folder, n))),
             name =>
             {
@@ -154,12 +151,12 @@ public sealed class SetupViewModel : ViewModelBase
         if (_settings.ReuseLastFilename && recent.Count > 0)
         {
             _autoName = null;
-            Rename(recent[0]);
+            SetName(recent[0], byUser: false);
         }
         else
         {
             _autoName = FreshName();
-            Rename(_autoName);
+            SetName(_autoName, byUser: false);
         }
         _nameIsAppChoice = true;
     }
@@ -174,7 +171,7 @@ public sealed class SetupViewModel : ViewModelBase
         if (!IsLocked && NameIsTimestamp)
         {
             _autoName = fresh;
-            Rename(fresh);
+            SetName(fresh, byUser: false);
         }
         _freshChoice = fresh;
         _nameChoices = [new NameChoice($"New timestamp ({fresh})", fresh, IsFresh: true),
@@ -188,7 +185,7 @@ public sealed class SetupViewModel : ViewModelBase
         if (NameIsTimestamp)
         {
             _autoName = FreshName();
-            Rename(_autoName);
+            SetName(_autoName, byUser: false);
         }
         return BaseName.Trim();
     }
@@ -353,7 +350,7 @@ public sealed class SetupViewModel : ViewModelBase
     public void RefreshStorage()
     {
         var folder = _settings.EffectiveSaveDirectory;
-        _storageQuery.Run(() => StorageInfo.FreeBytes(folder), free =>
+        _storageQuery.Run(folder, () => StorageInfo.FreeBytes(folder), free =>
         {
             _freeBytes = free;
             RaiseStorage();

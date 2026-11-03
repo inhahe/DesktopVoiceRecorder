@@ -71,16 +71,18 @@ public sealed class SpectrumView : MeterView
         _idle = null;
     }
 
-    protected override bool OnFrame(TimeSpan renderingTime)
+    protected override bool OnFrame(double seconds)
     {
         var targets = IsActive && Source is { } s ? s.TakeSpectrumBands() : [];
         var n = Source?.SpectrumBandCount ?? targets.Length;
         if (_display.Length != n) _display = new float[n];
+        // Ease covers that fraction of the way in a 60th of a second, whatever the frame rate.
+        var ease = (float)(1 - Math.Pow(1 - Ease, seconds * 60));
         var moving = false;
         for (var i = 0; i < n; i++)
         {
             var t = i < targets.Length ? targets[i] : 0f;
-            var next = _display[i] + (t - _display[i]) * Ease;
+            var next = _display[i] + (t - _display[i]) * ease;
             _display[i] = Math.Abs(t - next) < 0.002f ? t : next;
             if (_display[i] != t || t > 0) moving = true;
         }
