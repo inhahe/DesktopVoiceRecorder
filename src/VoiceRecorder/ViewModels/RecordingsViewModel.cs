@@ -95,6 +95,12 @@ public sealed class RecordingItem : ViewModelBase
         private set => Set(ref _isPlayingNow, value);
     }
 
+    /// <summary>The length <paramref name="other"/> (the same recording under its old name) has, if it has been read.</summary>
+    public void TakeLengthFrom(RecordingItem other)
+    {
+        if (other._durationKnown) Duration = other.Duration;
+    }
+
     /// <summary>Marks the row as the player's (or not), and whether it is playing.</summary>
     public void MarkPlayer(bool loaded, bool playing)
     {
@@ -127,7 +133,8 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         Player = new PlayerViewModel(dispatcher, openPlayback);
         Player.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(PlayerViewModel.Path) or nameof(PlayerViewModel.IsPlaying)) MarkPlayer();
+            if (e.PropertyName is nameof(PlayerViewModel.Path) or nameof(PlayerViewModel.IsPlaying)
+                or nameof(PlayerViewModel.IsOpening) or nameof(PlayerViewModel.Error)) MarkPlayer();
         };
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is RecordingItem r && (_filter.Length == 0 || r.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase));
@@ -387,10 +394,16 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>Marks the player's recording in the list, as rows come and go and the player moves on.</summary>
+    /// <remarks>
+    /// A recording the player couldn't open or play is still named in it, so Play tries again, but
+    /// isn't marked: the bar says why instead. One being opened is marked as playing, which it is
+    /// about to.
+    /// </remarks>
     private void MarkPlayer()
     {
+        var loaded = Player.Error is null ? Player.Path : null;
         foreach (var item in Items)
-            item.MarkPlayer(string.Equals(item.Path, Player.Path, StringComparison.OrdinalIgnoreCase), Player.IsPlaying);
+            item.MarkPlayer(string.Equals(item.Path, loaded, StringComparison.OrdinalIgnoreCase), Player.IsPlaying || Player.IsOpening);
     }
 
     private async Task ProbeAsync(List<RecordingItem> items)
@@ -427,6 +440,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         var source = item.Path;
         var target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, newBaseName.Trim() + System.IO.Path.GetExtension(source));
         if (string.Equals(target, source, StringComparison.Ordinal)) return null;
+        FileInfo? renamed = null;
         var result = await Task.Run(() =>
         {
             // A change of case alone is the same file to Windows, so not a clash.
@@ -436,6 +450,8 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             {
                 File.Move(source, target);
                 AppLog.Info($"Renamed {source} to {target}");
+                renamed = new FileInfo(target);
+                renamed.Refresh(); // its size and time read here, off the window's thread
                 return (string?)null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -443,7 +459,21 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
                 return e.Message;
             }
         });
-        if (result is null) Player.Renamed(source, target);
+        if (result is null && renamed is not null)
+        {
+            // The row takes its new name at once rather than at the next listing, which a slow
+            // share can keep waiting: the player's mark (and the selection) go with it.
+            var index = Items.IndexOf(item);
+            if (index >= 0)
+            {
+                var row = new RecordingItem(renamed);
+                row.TakeLengthFrom(item);
+                var selected = Selected == item;
+                Items[index] = row;
+                if (selected) Selected = row;
+            }
+            Player.Renamed(source, target);
+        }
         Refresh();
         return result;
     }

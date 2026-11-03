@@ -27,6 +27,7 @@ public abstract class MeterView : FrameworkElement
 
     private bool _rendering;
     private TimeSpan _lastFrame;
+    private bool _sourceChanged;
 
     protected MeterView()
     {
@@ -73,16 +74,17 @@ public abstract class MeterView : FrameworkElement
     protected abstract void Clear();
 
     /// <summary>
-    /// A new source while sound flows (the microphone opened during playback, or closed with a
-    /// recording playing) starts the meter afresh: eased over instead, the old source's bars and
-    /// peak marks would stand over the new one's, a hold mark re-taking the easing bar's level. A
-    /// new source while the meter is idle (playback or capture ended) lets the bars ease down.
+    /// A new source the meter reads (the microphone opened during playback, or closed with a
+    /// recording playing) starts it afresh: eased over instead, the old source's bars and peak
+    /// marks would stand over the new one's, a hold mark re-taking the easing bar's level. A new
+    /// source while the meter is idle (capture ended with a recording paused) lets the bars ease
+    /// down. Judged at the next frame, once <see cref="IsActive"/> has caught up too: the two
+    /// change together, in whatever order they are told.
     /// </summary>
     private void OnSourceChanged()
     {
-        if (!IsActive) return;
-        Clear();
-        InvalidateVisual();
+        _sourceChanged = true;
+        Wake();
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -121,6 +123,11 @@ public abstract class MeterView : FrameworkElement
         var seconds = _lastFrame == TimeSpan.Zero ? 1 / 60.0 : Math.Min((now - _lastFrame).TotalSeconds, 0.25);
         if (seconds <= 0) return; // WPF can raise Rendering more than once for one frame
         _lastFrame = now;
+        if (_sourceChanged)
+        {
+            _sourceChanged = false;
+            if (IsActive) Clear();
+        }
         var moving = OnFrame(seconds);
         InvalidateVisual();
         if (!IsActive && !moving) Sleep();

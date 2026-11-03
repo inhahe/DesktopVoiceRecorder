@@ -270,6 +270,42 @@ public class PlayerViewModelTests : IDisposable
         });
     }
 
+    /// <summary>A recording that couldn't be opened stays named in the player (Play tries again) but isn't marked as loaded in the list.</summary>
+    [Fact]
+    public void A_recording_that_wont_open_isnt_marked_in_the_list()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            File.WriteAllBytes(_dir.File("Bad.wma"), [1, 2, 3]);
+            using var list = new RecordingsViewModel(dispatcher, Opener(_ => throw new IOException("The file is damaged.")));
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1);
+
+            await list.PlayAsync(list.Items[0]);
+            Assert.NotNull(list.Player.Error);
+            Assert.False(list.Items[0].IsInPlayer);
+        });
+    }
+
+    /// <summary>Renamed while it plays, the row takes its new name at once and keeps its mark, before the folder is listed again.</summary>
+    [Fact]
+    public void A_renamed_recording_keeps_its_mark_in_the_list()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            File.WriteAllBytes(_dir.File("Take.wav"), [1, 2, 3]);
+            using var list = new RecordingsViewModel(dispatcher, Opener(p => new FakePlayback(p)));
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1);
+            await list.PlayAsync(list.Items[0]);
+
+            Assert.Null(await list.RenameAsync(list.Items[0], "Interview"));
+            var row = Assert.Single(list.Items);
+            Assert.Equal("Interview.wav", row.Name);
+            Assert.True(row.IsPlayingNow);
+        });
+    }
+
     /// <summary>A recording that is playing can be renamed, and plays on under its new name.</summary>
     [Fact]
     public void Renaming_the_recording_that_is_playing_keeps_it_playing()

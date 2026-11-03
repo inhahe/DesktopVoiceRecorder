@@ -154,9 +154,11 @@ internal static class AsfPackets
     /// <summary>
     /// Where the media in one packet ends, in milliseconds, preroll included: presented (the latest
     /// presentation time among its payloads plus the packet's duration) and sent (its send time plus
-    /// its duration). Null for bytes that don't read as a packet (zeros a crash left, say), and for a
-    /// packet whose last object goes on in the next one: cut off there, that object never decodes.
-    /// (Media Foundation's writer puts each object in a packet of its own, but others split them.)
+    /// its duration). Null for bytes that don't read as a packet (zeros a crash left, say). Read on
+    /// the last packet on disk, a last object that goes on in a packet never written never decodes,
+    /// so the audio ends where that object would have begun: its presentation time, audio objects
+    /// following one another without gaps. (Media Foundation's writer puts each object in a packet
+    /// of its own, but others split them.)
     /// </summary>
     internal static (long Presented, long Sent)? EndOf(ReadOnlySpan<byte> p)
     {
@@ -196,6 +198,7 @@ internal static class AsfPackets
             }
             long? latest = null;
             var lastComplete = false;
+            long lastTime = 0;
             for (var k = 0; k < payloads; k++)
             {
                 if ((p[i++] & 0x7F) == 0) return null; // stream 0 doesn't exist
@@ -217,8 +220,10 @@ internal static class AsfPackets
                 i += length;
                 latest = Math.Max(latest ?? 0, time);
                 lastComplete = objectSize < 0 || offset + length >= objectSize;
+                lastTime = time;
             }
-            return latest is { } t && lastComplete ? (t + duration, sendTime + duration) : null;
+            if (latest is not { } t) return null;
+            return lastComplete ? (t + duration, sendTime + duration) : (lastTime, sendTime + duration);
         }
         catch (Exception e) when (e is ArgumentOutOfRangeException or IndexOutOfRangeException)
         {

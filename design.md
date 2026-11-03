@@ -402,20 +402,24 @@ it runs at, so here it is read, not guessed.
   `PlaybackMeters` while a recording is loaded, playing or paused, so checking a level is never
   hidden by a recording playing, and a pause or the end lets the bars ease down rather than
   switching them away. `PlaybackFeed` hands it every block it gives the output; the device plays a
-  block a buffer later (the output's latency), so blocks wait in a queue until then and are
+  block a buffer later (the output's latency: the one the engine negotiated, `AverageLatency`,
+  NAudio's figure for scheduling, not the 100 ms asked for), so blocks wait in a queue until then and are
   analysed, by an analyzer and level meter of its own, when the window reads it: the bars move with
   what is heard, not 100 ms ahead. What the device has been given is heard whatever happens next:
   a seek changes only what is read after it, so the queue stays; a pause stops the device with its
   buffer full, so the queue is held (`Hold`) and, on Play, due as long after then as it was after
   the pause (`Resume`). Blocks heard more than 0.25 s before a read are dropped unanalysed: the
-  meters were showing the microphone meanwhile, and old sound would flash up. The queue holds 256
+  meters were showing the microphone meanwhile, and old sound would flash up. A drop also resets
+  the analyzer and level meter, whose bands decay only as they analyse: played to its end and
+  played again later, a recording's bars would otherwise start from the end's spectrum. The queue holds 256
   blocks at most, for a window that stops reading. A file the spectrum can't analyse (a rate too
   low for its bands) is logged once and leaves the bars empty while the level meter carries on, as
-  in a take. A new source while the controls are active (the microphone opened during playback)
+  in a take. A new source the controls go on reading (the microphone opened during playback)
   starts them afresh (`MeterView.Clear`): eased over instead, the bars and peak marks of what was
   playing would stand over the microphone's (a hold mark re-takes the easing bar's level), and
-  rises are instant, so the new source shows at once. A new source while they are idle lets them
-  ease down. `LevelMeter` has no channels until audio says how many, so a mono file's meter starts
+  rises are instant, so the new source shows at once. A new source they stop reading lets them
+  ease down. Which it is is judged at the next frame, once `IsActive` has caught up: the two
+  bindings change together, in whatever order they are told, so nothing depends on that order. `LevelMeter` has no channels until audio says how many, so a mono file's meter starts
   with one bar rather than two.
 
 ## A take keeps what it captured
@@ -469,9 +473,11 @@ it runs at, so here it is read, not guessed.
   rewrites the header only when it finishes. A cut-off one keeps the placeholder header: no length,
   no packet count, the broadcast flag set; Media Foundation plays it as 0 long and can't seek in
   it. `AsfPackets` reads where its audio ends from the last packet that parses (looking back past
-  zeros a crash may leave) and whose last object is whole in it (other writers split objects across
-  packets, and a cut-off one never decodes): that packet's latest payload presentation time plus
-  its duration, less the preroll, which matched a full decode within 2 ms at every rate tried. A
+  zeros a crash may leave): that packet's latest payload presentation time plus its duration, less
+  the preroll, which matched a full decode within 2 ms at every rate tried. Other writers split
+  objects across packets; a last object that goes on in a packet never written never decodes, so
+  the audio ends where it would have begun, at its presentation time (audio objects follow one
+  another without gaps). A
   packet size larger than 1 MB, or larger than the data, is a damaged header and isn't read. The
   list shows that length, and the player reads the file through `OpenRepaired`, a read-only view
   whose first bytes are the header with the length, packet count and sizes filled in and the file
@@ -508,8 +514,12 @@ throws (it reads as unknown), and the last Ogg page is only trusted when its CRC
 being recorded shows "Recording…" and isn't probed.
 
 The recording in the player is marked in the list (`RecordingItem.IsInPlayer`, `IsPlayingNow`):
-`RecordingsViewModel` re-marks the rows when the player's recording or its playing changes, and
-after every listing, since a file that changed is listed as a new row.
+`RecordingsViewModel` re-marks the rows when the player's recording, its opening, its playing or
+its error changes, and after every listing, since a file that changed is listed as a new row. One
+being opened is marked as playing, which it is about to; one that couldn't be opened or played is
+still named in the player (Play tries again) but not marked, the bar saying why. A rename replaces
+the row at once, its length and selection kept, rather than at the next listing, which a slow
+share can keep waiting, so the mark goes with it.
 
 Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`). The app asks first, so
 Windows' own confirmation is off, but not its warning for a file that can't be recycled
@@ -605,15 +615,15 @@ once the window has a handle and again after Settings.
 | Tests | Cover |
 |---|---|
 | `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
-| `RecordingInfoTests` | Reading lengths, including an unfinished WAV, and a WMA cut off mid-take (measured from its packets against a full decode, played and seeked through the corrected header, the file let go and left unchanged; zeros after its last packet ignored), and a packet whose last object goes on in a packet never written ending nothing. |
+| `RecordingInfoTests` | Reading lengths, including an unfinished WAV, and a WMA cut off mid-take (measured from its packets against a full decode, played and seeked through the corrected header, the file let go and left unchanged; zeros after its last packet ignored), and a last object cut off in a packet never written ending the audio where it begins. |
 | `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open, opens past the limit and the device leaving the list each ending the retrying), a failing spectrum not ending the take, disposing mid-monitoring and mid-take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take cut off inside its first fragment's audio of unknown length rather than 0; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
-| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing, the list marking the recording in the player (playing, paused, another chosen, a row listed anew). |
-| `PlaybackMetersTests` | The playback meters on a hand-stepped clock: a block shown once it is heard, not when handed to the output; sound heard long before a read not shown; what the device had before a seek still shown; a pause holding the queue until Play; a rate the spectrum can't analyse still showing its level. |
+| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing, the list marking the recording in the player (playing, paused, another chosen, a row listed anew, renamed before the next listing) but not one that wouldn't open. |
+| `PlaybackMetersTests` | The playback meters on a hand-stepped clock: a block shown once it is heard, not when handed to the output; sound heard long before a read not shown, and the bars starting afresh after it; what the device had before a seek still shown; a pause holding the queue until Play; a rate the spectrum can't analyse still showing its level. |
 | `ExclusiveCaptureTests` | Integer and float samples read with their sign and their channels mapped, the mode stored by name, which rates are captured as they are, and the panel's notes (native, falling back, and left to the window during a take); with `RecorderTests`, an exclusive open refused recording shared and saying why. |
 | `KeyboardLayoutsTests` | Ctrl+Alt typing a character with AltGr (German, loaded for the test and unloaded after when the machine hasn't it) and the default shortcuts typing nothing; nothing typed without Ctrl and Alt together. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |

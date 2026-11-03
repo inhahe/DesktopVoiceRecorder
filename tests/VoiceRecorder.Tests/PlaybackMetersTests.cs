@@ -12,7 +12,11 @@ public class PlaybackMetersTests
     private long _now;
     private readonly PlaybackMeters _meters;
 
-    public PlaybackMetersTests() => _meters = new PlaybackMeters(() => _now) { Latency = TimeSpan.FromMilliseconds(100) };
+    public PlaybackMetersTests()
+    {
+        _meters = new PlaybackMeters(() => _now);
+        _meters.SetLatency(TimeSpan.FromMilliseconds(100));
+    }
 
     private void At(double seconds) => _now = (long)(seconds * Stopwatch.Frequency);
 
@@ -44,6 +48,22 @@ public class PlaybackMetersTests
         At(1);
         Assert.Equal(0, Peak());
         Assert.All(_meters.TakeSpectrumBands(), b => Assert.Equal(0, b));
+    }
+
+    /// <summary>
+    /// A recording played to its end and played again later: the end's blocks, never read, are
+    /// stale, and the bars start from nothing rather than from the end's spectrum.
+    /// </summary>
+    [Fact]
+    public void The_meters_start_afresh_after_a_gap()
+    {
+        _meters.Add(Loud(4800), Rate, 1);
+        At(0.1);
+        Assert.Contains(_meters.TakeSpectrumBands(), b => b > 0.5f); // heard, and shown
+        _meters.Add(Loud(4800), Rate, 1); // the end: due at 0.2 s, never read
+        At(60);
+        Assert.All(_meters.TakeSpectrumBands(), b => Assert.Equal(0, b));
+        Assert.Equal(0, Peak());
     }
 
     /// <summary>What the output had before a seek is in the device's buffer and is heard after it, so it is shown too.</summary>

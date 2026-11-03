@@ -43,12 +43,8 @@ public sealed class PlaybackMeters : IMeterSource
     /// <param name="now">The clock, in <see cref="Stopwatch"/> ticks; a test's own, to step time by hand.</param>
     public PlaybackMeters(Func<long>? now = null) => _now = now ?? Stopwatch.GetTimestamp;
 
-    /// <summary>How long after a block is handed over it is heard: the output's buffer.</summary>
-    public TimeSpan Latency
-    {
-        get => TimeSpan.FromSeconds((double)Interlocked.Read(ref _delayTicks) / Stopwatch.Frequency);
-        set => Interlocked.Exchange(ref _delayTicks, Ticks(value));
-    }
+    /// <summary>How long after a block is handed over it is heard: the output's buffer, as negotiated when it opened.</summary>
+    internal void SetLatency(TimeSpan latency) => Interlocked.Exchange(ref _delayTicks, Ticks(latency));
 
     private static long Ticks(TimeSpan t) => (long)(t.TotalSeconds * Stopwatch.Frequency);
 
@@ -91,7 +87,12 @@ public sealed class PlaybackMeters : IMeterSource
         }
     }
 
-    /// <summary>Analyses the blocks that are being heard by now, dropping those heard too long ago. The window's thread.</summary>
+    /// <summary>
+    /// Analyses the blocks that are being heard by now, dropping those heard too long ago. A drop
+    /// means the meters weren't read for a while (the recording ended, or they showed the
+    /// microphone), so they start afresh: the analyzer's bands only decay as it analyses, and would
+    /// otherwise come back as they were when the reading stopped. The window's thread.
+    /// </summary>
     private void Release()
     {
         var now = _now();
@@ -106,7 +107,12 @@ public sealed class PlaybackMeters : IMeterSource
             }
             try
             {
-                if (block.Due < stale) continue;
+                if (block.Due < stale)
+                {
+                    _analyzer.Reset();
+                    _meter.Reset();
+                    continue;
+                }
                 var samples = block.Samples.AsSpan(0, block.Length);
                 _meter.Add(samples, block.Channels);
                 Analyse(samples, block);

@@ -6,6 +6,16 @@ namespace VoiceRecorder.Tests;
 internal static class TestAudio
 {
     /// <summary>Interleaved sine of <paramref name="frames"/> frames, the same in every channel.</summary>
+    /// <summary>
+    /// How long <paramref name="path"/> is, asked of an open handle: the directory entry a
+    /// <see cref="FileInfo"/> reads can lag while a writer still has the file open.
+    /// </summary>
+    public static long LengthOnDisk(string path)
+    {
+        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return f.Length;
+    }
+
     public static float[] Sine(int frames, int channels, int sampleRate, double hz, float amplitude = 0.5f, long startFrame = 0)
     {
         var data = new float[frames * channels];

@@ -56,7 +56,8 @@ public sealed class AudioPlayer : IPlayback
         _output = output;
         _output.PlaybackStopped += OnPlaybackStopped;
         _output.Init(_feed.ToWaveProvider());
-        _meters.Latency = TimeSpan.FromMilliseconds(_output.LatencyMilliseconds);
+        // What the engine negotiated rather than what was asked for: NAudio's figure for scheduling.
+        _meters.SetLatency(_output.AverageLatency);
     }
 
     /// <summary>

@@ -70,7 +70,7 @@ public class M4aTests
     {
         var promised = 3000 + (long)(16000 * (seconds - 2.5));
         var deadline = Environment.TickCount64 + 10000;
-        while (new FileInfo(path).Length < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
+        while (TestAudio.LengthOnDisk(path) < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
     }
 
     /// <summary>Decodes all of <paramref name="path"/> through Media Foundation, mono.</summary>

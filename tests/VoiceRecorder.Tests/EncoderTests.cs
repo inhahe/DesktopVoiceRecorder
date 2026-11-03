@@ -409,7 +409,7 @@ public class RecordingInfoTests
             enc.Encode(TestAudio.Sine(Math.Min(4800, frames - done), spec.Channels, spec.SampleRate, 440, startFrame: done));
         var promised = 2048 + spec.BitrateKbps * 1000 / 8; // the header, and a second of audio
         var deadline = Environment.TickCount64 + 10000;
-        while (new FileInfo(path).Length < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
+        while (TestAudio.LengthOnDisk(path) < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
         enc.Dispose();
         return path;
     }
@@ -468,12 +468,15 @@ public class RecordingInfoTests
         return p.ToArray();
     }
 
-    /// <summary>An object whose rest was never written (a cut in a file that splits objects) doesn't decode, so it doesn't end the audio.</summary>
+    /// <summary>
+    /// An object whose rest was never written (a cut in a file that splits objects) doesn't decode:
+    /// the audio ends where it would have begun, not after it.
+    /// </summary>
     [Fact]
-    public void An_asf_packet_ends_only_an_object_it_holds_all_of()
+    public void An_asf_object_cut_off_ends_the_audio_where_it_begins()
     {
         Assert.Equal((5300L, 5000L), Files.AsfPackets.EndOf(AsfPacket(objectSize: 20)));
-        Assert.Null(Files.AsfPackets.EndOf(AsfPacket(objectSize: 64)));
+        Assert.Equal((5000L, 5000L), Files.AsfPackets.EndOf(AsfPacket(objectSize: 64)));
     }
 
     /// <summary>A crash can leave zeros where the last packets should be: the length comes from the last packet that reads.</summary>
