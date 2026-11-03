@@ -96,10 +96,13 @@ public sealed class RecordingItem : ViewModelBase
     }
 
     /// <summary>The length <paramref name="other"/> (the same recording under its old name) has, if it has been read.</summary>
-    public void TakeLengthFrom(RecordingItem other)
+    /// <returns>Whether it had been: if not, this row is still to be measured.</returns>
+    public bool TakeLengthFrom(RecordingItem other)
     {
-        if (other._durationKnown) Duration = other.Duration;
+        if (!other._durationKnown) return false;
+        Duration = other.Duration;
         Unfinished = other.Unfinished;
+        return true;
     }
 
     private bool _unfinished;
@@ -132,6 +135,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     private readonly DispatcherTimer _debounce;
     private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, RecordingInfo.Inspection Inspection)> _durations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Action<string, IntPtr> _recycle;
+    private readonly Func<string, RecordingInfo.Inspection> _inspect;
     private FileSystemWatcher? _watcher;
     private string _folder = "";
     private string _filter = "";
@@ -142,10 +146,13 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
 
     /// <param name="openPlayback">Opens a recording for the player; the real one unless a test gives another.</param>
     /// <param name="recycle">Sends a file to the Recycle Bin (owned by the window given); a test's own, to keep out of the real one.</param>
-    public RecordingsViewModel(Dispatcher dispatcher, Func<string, Task<IPlayback>>? openPlayback = null, Action<string, IntPtr>? recycle = null)
+    /// <param name="inspect">Reads a recording's length (<see cref="RecordingInfo.Inspect"/>, off the UI thread); a test's own, to hold one back.</param>
+    public RecordingsViewModel(Dispatcher dispatcher, Func<string, Task<IPlayback>>? openPlayback = null, Action<string, IntPtr>? recycle = null,
+        Func<string, RecordingInfo.Inspection>? inspect = null)
     {
         _dispatcher = dispatcher;
         _recycle = recycle ?? RecycleBin.Send;
+        _inspect = inspect ?? (path => RecordingInfo.Inspect(path));
         Player = new PlayerViewModel(dispatcher, openPlayback);
         Player.PropertyChanged += (_, e) =>
         {
@@ -174,6 +181,13 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
 
     /// <summary>Recordings on their way to the Recycle Bin, which the player bar mustn't open again.</summary>
     private readonly HashSet<string> _deleting = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Recordings being repaired, whose rows a listing leaves as they are: the file changes under
+    /// them, and the repair replaces the row itself (<see cref="ShowRepaired"/>), keeping its
+    /// selection, which a row removed and listed anew would lose.
+    /// </summary>
+    private readonly HashSet<string> _repairing = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The play button and Space: plays the selected recording, or pauses or resumes it when it is
@@ -389,7 +403,8 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     {
         var byPath = files.ToDictionary(f => f.FullName, StringComparer.OrdinalIgnoreCase);
         for (var i = Items.Count - 1; i >= 0; i--)
-            if (!byPath.TryGetValue(Items[i].Path, out var f) || !Items[i].SameAs(f) && !Items[i].IsRecording)
+            if (!_repairing.Contains(Items[i].Path)
+                && (!byPath.TryGetValue(Items[i].Path, out var f) || !Items[i].SameAs(f) && !Items[i].IsRecording))
                 Items.RemoveAt(i);
         var present = Items.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
         var toProbe = new List<RecordingItem>();
@@ -437,7 +452,7 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             RecordingInfo.Inspection found;
             try
             {
-                found = await Task.Run(() => RecordingInfo.Inspect(path));
+                found = await Task.Run(() => _inspect(path));
             }
             catch (Exception e)
             {
@@ -491,10 +506,13 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             if (index >= 0)
             {
                 var row = new RecordingItem(renamed);
-                row.TakeLengthFrom(item);
+                var measured = row.TakeLengthFrom(item);
                 var selected = Selected == item;
                 Items[index] = row;
                 if (selected) Selected = row;
+                // The old name's probe, if under way, lands on the old row: a listing won't probe
+                // this one, which it already has.
+                if (!measured) _ = ProbeAsync([row]);
             }
             Player.Renamed(source, target);
         }
@@ -551,10 +569,10 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// <summary>
     /// Makes an unfinished recording whole (<see cref="RecordingRepair"/>), never leaving it with
     /// fewer than one good copy: the whole copy is written and checked beside it; then it takes the
-    /// recording's place in one step (<see cref="File.Replace(string, string, string)"/>), the
-    /// original kept as <c>&lt;name&gt; (original)</c>, with the recording's own times; then that
-    /// original goes to the Recycle Bin. Should the bin refuse it (a share with none, say), it stays
-    /// beside the repaired one, listed, for the user to keep or delete.
+    /// recording's place in one step (<see cref="PutInPlace"/>), the original kept as
+    /// <c>&lt;name&gt; (original)</c>; then that original goes to the Recycle Bin. Should the bin
+    /// refuse it (a share with none, say), it stays beside the repaired one, listed, for the user to
+    /// keep or delete.
     /// </summary>
     /// <param name="owner">The window that owns any question Windows asks about the Recycle Bin.</param>
     /// <returns>Why it couldn't, or what was left where, or null when all went as it should.</returns>
@@ -564,39 +582,35 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         if (item.IsRecording) return "That recording is still being made.";
         var copy = path + RepairSuffix;
         _deleting.Add(path); // not to be opened by the player while it is replaced
+        _repairing.Add(path);
         try
         {
             await Player.ReleaseAsync(path);
             var problem = await Task.Run(() => RecordingRepair.WriteRepaired(path, copy));
             if (problem is not null) return problem;
 
-            string? original = null;
+            var original = "";
+            FileInfo? repaired = null;
+            RecordingInfo.Inspection found = default;
             problem = await Task.Run(() =>
             {
-                try
-                {
-                    var created = File.GetCreationTime(path);
-                    var written = File.GetLastWriteTime(path);
-                    original = OriginalName(path);
-                    File.Replace(copy, path, original);
-                    File.SetCreationTime(path, created); // still listed as when it was recorded
-                    File.SetLastWriteTime(path, written);
-                    return (string?)null;
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    TryDelete(copy);
-                    return e.Message;
-                }
+                original = OriginalName(path);
+                var failed = PutInPlace(copy, path, original);
+                if (failed is not null) return failed;
+                repaired = new FileInfo(path);
+                repaired.Refresh(); // its size and time read here, off the window's thread
+                found = _inspect(path);
+                return null;
             });
             if (problem is not null) return problem;
             AppLog.Info($"Repaired {path}; the original is {original}");
+            ShowRepaired(item, repaired!, found); // before the bin, which may ask and wait
 
             var kept = await StaThread.Run(() =>
             {
                 try
                 {
-                    _recycle(original!, owner);
+                    _recycle(original, owner);
                     return (string?)null;
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -604,15 +618,69 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
                     return e.Message;
                 }
             });
-            await ShowRepairedAsync(item, path);
             return kept is null ? null
                 : $"{item.Name} is repaired, but the original couldn't go to the Recycle Bin, so it is kept beside it as {System.IO.Path.GetFileName(original)}: {kept}";
         }
         finally
         {
             _deleting.Remove(path);
+            _repairing.Remove(path);
             Refresh();
         }
+    }
+
+    /// <summary>
+    /// Puts the checked copy at <paramref name="copy"/> in the place of the recording at
+    /// <paramref name="path"/> in one step, the recording kept as it was at
+    /// <paramref name="original"/>, and gives the result the recording's dates, so its row keeps
+    /// its place in the list. Should the swap fail, the recording goes back to its name and the copy
+    /// is removed; the copy is only ever removed while the recording is in place. Waits on the drive.
+    /// </summary>
+    /// <param name="replace">The swap: <see cref="File.Replace(string, string, string)"/>, unless a test gives one that fails.</param>
+    /// <returns>Why it couldn't, or null.</returns>
+    internal static string? PutInPlace(string copy, string path, string original, Action<string, string, string>? replace = null)
+    {
+        replace ??= File.Replace;
+        DateTime created, written;
+        try
+        {
+            created = File.GetCreationTimeUtc(path); // UTC: a local time in the hour a clock change repeats is ambiguous
+            written = File.GetLastWriteTimeUtc(path);
+            replace(copy, path, original);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // ReplaceFile can fail having moved the recording aside already
+            // (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2): it goes back.
+            if (!File.Exists(path) && File.Exists(original))
+            {
+                try
+                {
+                    File.Move(original, path);
+                }
+                catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+                {
+                    AppLog.Error($"Couldn't put {original} back as {path}", again);
+                }
+            }
+            if (File.Exists(path))
+            {
+                StorageInfo.TryDelete(copy);
+                return e.Message;
+            }
+            return $"{e.Message} The recording couldn't be put back: it is {System.IO.Path.GetFileName(original)}, and its repaired copy {System.IO.Path.GetFileName(copy)}, in the same folder.";
+        }
+        try
+        {
+            File.SetCreationTimeUtc(path, created);
+            File.SetLastWriteTimeUtc(path, written);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The repair stands; only the dates are the repair's.
+            AppLog.Error($"Couldn't give {path} its recorded dates back", e);
+        }
+        return null;
     }
 
     /// <summary>Where the original goes before the Recycle Bin: <c>Take (original).wma</c>, numbered if that is taken.</summary>
@@ -628,36 +696,20 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>The repaired recording's row, replaced at once with what is now on disk, its selection kept.</summary>
-    private async Task ShowRepairedAsync(RecordingItem item, string path)
+    /// <summary>
+    /// The repaired recording's row, replaced at once with what is now on disk (<paramref name="info"/>,
+    /// <paramref name="found"/>), its selection kept.
+    /// </summary>
+    private void ShowRepaired(RecordingItem item, FileInfo info, RecordingInfo.Inspection found)
     {
-        var (info, found) = await Task.Run(() =>
-        {
-            var f = new FileInfo(path);
-            f.Refresh();
-            return (f, RecordingInfo.Inspect(path));
-        });
-        if (!info.Exists) return;
-        _durations[path] = (info.Length, info.LastWriteTime, found);
+        _durations[item.Path] = (info.Length, info.LastWriteTime, found);
         var index = Items.IndexOf(item);
-        if (index < 0) return;
+        if (index < 0) return; // another folder chosen meanwhile
         var row = new RecordingItem(info) { Duration = found.Duration, Unfinished = found.Unfinished };
         var selected = Selected == item;
         Items[index] = row;
         if (selected) Selected = row;
         MarkPlayer();
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Removed at a later listing, once it is ten minutes old.
-        }
     }
 
     public void Dispose()

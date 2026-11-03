@@ -12,10 +12,7 @@ namespace VoiceRecorder.Files;
 /// </summary>
 public static class RecordingRepair
 {
-    /// <summary>Free space to leave on the drive beyond the copy itself: a take may be recording to it.</summary>
-    private const long SpareBytes = 64L << 20;
-
-    /// <summary>How far the copy's length may stray from the recording's: an AAC frame or two of priming and padding.</summary>
+    /// <summary>How far a WMA or WAV copy's length may stray from the recording's (an M4A's is <see cref="Mp4Remux.Tolerance"/>).</summary>
     private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(0.1);
 
     /// <summary>
@@ -30,45 +27,32 @@ public static class RecordingRepair
         try
         {
             var before = RecordingInfo.Inspect(path);
-            if (!before.Unfinished || before.Duration is not { } length) return "it doesn't need repairing, or can't be read";
-            var size = new FileInfo(path).Length;
-            var free = StorageInfo.FreeBytes(Path.GetDirectoryName(output)!);
-            if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
+            if (!before.Unfinished) return "it doesn't need repairing";
+            if (before.Duration is not { } length) return "its length can't be read";
+            if (StorageInfo.RoomFor(Path.GetDirectoryName(output)!, new FileInfo(path).Length) is { } room) return room;
 
-            var problem = ext switch
+            var (problem, tolerance) = ext switch
             {
-                ".wma" => Wma(path, output),
+                ".wma" => (Wma(path, output), Tolerance),
                 ".m4a" or ".mp4" => Mp4(path, output, length),
-                ".wav" => Wav(path, output),
-                _ => "only WMA, M4A and WAV recordings can be repaired",
+                ".wav" => (Wav(path, output), Tolerance),
+                _ => ("only WMA, M4A and WAV recordings can be repaired", Tolerance),
             };
             problem ??= RecordingInfo.Inspect(output, ext) switch
             {
                 { Unfinished: true } => "the repaired copy still reads as unfinished",
                 { Duration: null } => "the repaired copy can't be read back",
-                { Duration: { } copied } when (copied - length).Duration() > Tolerance =>
+                { Duration: { } copied } when (copied - length).Duration() > tolerance =>
                     $"the repaired copy is {copied.TotalSeconds:F2} s long, the recording {length.TotalSeconds:F2} s",
                 _ => null,
             };
-            if (problem is not null) TryDelete(output);
+            if (problem is not null) StorageInfo.TryDelete(output);
             return problem;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Runtime.InteropServices.COMException)
         {
-            TryDelete(output);
+            StorageInfo.TryDelete(output);
             return e.Message;
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // A leftover copy: the recordings list removes it later (it isn't audio it lists).
         }
     }
 
@@ -83,12 +67,16 @@ public static class RecordingRepair
         return null;
     }
 
-    /// <summary>A plain MP4 of the fragments, written straight to the copy (<see cref="Mp4Remux.WritePlain"/>).</summary>
-    private static string? Mp4(string path, string output, TimeSpan length)
+    /// <summary>
+    /// A plain MP4 of the fragments, written straight to the copy (<see cref="Mp4Remux.WritePlain"/>),
+    /// and how far its length may stray, which the rate sets: the remux's own check, so a copy it
+    /// accepts isn't refused here.
+    /// </summary>
+    private static (string?, TimeSpan) Mp4(string path, string output, TimeSpan length)
     {
         int rate;
         using (var reader = new NAudio.Wave.MediaFoundationReader(path)) rate = reader.WaveFormat.SampleRate;
-        return Mp4Remux.WritePlain(path, output, length, rate);
+        return (Mp4Remux.WritePlain(path, output, length, rate), Mp4Remux.Tolerance(rate));
     }
 
     /// <summary>A copy with both sizes filled in, ending after its last whole frame.</summary>

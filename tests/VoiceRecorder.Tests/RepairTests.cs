@@ -63,9 +63,27 @@ public class RepairTests
 
         var output = dir.File("quick.m4a.repairing");
         Assert.Null(RecordingRepair.WriteRepaired(path, output));
-        Assert.False(Mp4Fragments.IsFragmented(output));
+        Assert.False(Mp4Fragments.Read(output).Fragmented);
         AssertWhole(output, before.Duration!.Value, ".m4a");
         Assert.Empty(Directory.GetFiles(dir.Path, "*.remux")); // the rewrite left nothing behind
+    }
+
+    /// <summary>
+    /// An M4A as a crash leaves it (copied mid-take: its last fragment may be part-written) made
+    /// whole, as long as its whole fragments.
+    /// </summary>
+    [Fact]
+    public void An_m4a_cut_off_mid_take_is_repaired()
+    {
+        using var dir = new TestAudio.TempDir();
+        var (_, crashed) = M4aTests.Encode(dir, TestAudio.Sine(M4aTests.Rate * 6, 1, M4aTests.Rate, 440), copyAfter: 5);
+        var before = RecordingInfo.Inspect(crashed!);
+        Assert.True(before.Unfinished);
+
+        var output = crashed + ".repairing";
+        Assert.Null(RecordingRepair.WriteRepaired(crashed!, output));
+        Assert.False(Mp4Fragments.Read(output).Fragmented);
+        AssertWhole(output, before.Duration!.Value, ".m4a");
     }
 
     [Fact]

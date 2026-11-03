@@ -66,6 +66,80 @@ public class RecordingsViewModelTests : IDisposable
         });
     }
 
+    /// <summary>A recording renamed while its length is still being read is measured under its new name.</summary>
+    [Fact]
+    public void A_recording_renamed_before_its_length_is_read_is_measured()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            using var held = new ManualResetEventSlim();
+            TestAudio.UnfinishedWav(_dir.File("Take.wav"), 16000, 1.0);
+            using var list = new RecordingsViewModel(dispatcher, inspect: p =>
+            {
+                if (Path.GetFileName(p) == "Take.wav") held.Wait(TimeSpan.FromSeconds(10)); // a slow share
+                return Files.RecordingInfo.Inspect(p);
+            });
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1);
+            Assert.Equal("…", list.Items[0].DurationText);
+
+            Assert.Null(await list.RenameAsync(list.Items[0], "Interview"));
+            held.Set();
+            await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].DurationText != "…");
+            Assert.Equal("Interview.wav", list.Items[0].Name);
+            Assert.True(list.Items[0].Unfinished);
+        });
+    }
+
+    /// <summary>A swap that fails having moved the recording aside (ReplaceFile can) puts it back, then removes the copy.</summary>
+    [Fact]
+    public void A_swap_failing_halfway_puts_the_recording_back()
+    {
+        var path = _dir.File("Take.wav");
+        var copy = path + ".repairing";
+        var original = _dir.File("Take (original).wav");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        File.WriteAllBytes(copy, [4, 5, 6]);
+
+        var problem = RecordingsViewModel.PutInPlace(copy, path, original, (c, p, o) =>
+        {
+            File.Move(p, o);
+            throw new IOException("Unable to move the replacement file to the file to be replaced.");
+        });
+        Assert.NotNull(problem);
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
+        Assert.False(File.Exists(original));
+        Assert.False(File.Exists(copy));
+    }
+
+    /// <summary>One whose recording can't be put back either keeps the copy, and says where both are.</summary>
+    [Fact]
+    public void A_swap_that_cant_be_undone_keeps_the_copy()
+    {
+        var path = _dir.File("Take.wav");
+        var copy = path + ".repairing";
+        var original = _dir.File("Take (original).wav");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        File.WriteAllBytes(copy, [4, 5, 6]);
+        FileStream? holding = null;
+        try
+        {
+            var problem = RecordingsViewModel.PutInPlace(copy, path, original, (c, p, o) =>
+            {
+                File.Move(p, o);
+                holding = new FileStream(o, FileMode.Open, FileAccess.Read, FileShare.None); // nothing can move it now
+                throw new IOException("Unable to move the replacement file to the file to be replaced.");
+            });
+            Assert.Contains("Take (original).wav", problem);
+            Assert.Contains("Take.wav.repairing", problem);
+            Assert.Equal(new byte[] { 4, 5, 6 }, File.ReadAllBytes(copy));
+        }
+        finally
+        {
+            holding?.Dispose();
+        }
+    }
+
     /// <summary>
     /// A copy an M4A's rewrite left when the app was ended mid-copy goes at the next listing, once
     /// nothing has written to it for ten minutes; one being written (another instance's) stays.

@@ -4,7 +4,10 @@ using VoiceRecorder.Formats;
 
 namespace VoiceRecorder.Files;
 
-/// <summary>Free space and "how much audio fits" estimates for the save folder.</summary>
+/// <summary>
+/// Free space and "how much audio fits" estimates for the save folder, and the file-system calls
+/// on it that report a refusal rather than throw.
+/// </summary>
 public static partial class StorageInfo
 {
     /// <summary>
@@ -19,6 +22,35 @@ public static partial class StorageInfo
         if (probe is null) return 0;
         if (!probe.EndsWith('\\')) probe += "\\";
         return GetDiskFreeSpaceEx(probe, out var available, out _, out _) ? (long)available : 0;
+    }
+
+    /// <summary>Free space to leave on a drive beyond a copy written to it: a take may be recording there.</summary>
+    public const long SpareBytes = 64L << 20;
+
+    /// <summary>
+    /// Why a copy of <paramref name="size"/> bytes doesn't fit in <paramref name="directory"/> with
+    /// <see cref="SpareBytes"/> to spare, or null when it does.
+    /// </summary>
+    public static string? RoomFor(string directory, long size)
+    {
+        var free = FreeBytes(directory);
+        return free < size + SpareBytes ? $"only {FormatBytes(free)} free, too little for the copy" : null;
+    }
+
+    /// <summary>
+    /// Deletes <paramref name="path"/> if the drive lets it: a copy that failed, say, where a refusal
+    /// is no reason to fail anything else. One left behind is a leftover the recordings list sweeps.
+    /// </summary>
+    public static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Left as it is.
+        }
     }
 
     /// <summary>

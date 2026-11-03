@@ -336,17 +336,65 @@ public class PlayerViewModelTests : IDisposable
             await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Unfinished);
             await list.PlayAsync(list.Items[0]);
 
-            var recorded = File.GetLastWriteTime(path);
+            var recorded = File.GetLastWriteTimeUtc(path);
             list.Selected = list.Items[0];
             Assert.Null(await list.RepairAsync(list.Items[0], IntPtr.Zero));
             Assert.Null(list.Player.Path); // let go of before the file was replaced
             Assert.True(File.Exists(System.IO.Path.Combine(bin, "Take (original).wav")));
             Assert.False(Files.RecordingInfo.Inspect(path).Unfinished);
-            Assert.Equal(recorded, File.GetLastWriteTime(path)); // still listed as when it was recorded
+            Assert.Equal(recorded, File.GetLastWriteTimeUtc(path)); // still listed as when it was recorded
             Assert.False(File.Exists(path + ".repairing"));
             var row = Assert.Single(list.Items);
             Assert.False(row.Unfinished);
             Assert.Same(row, list.Selected); // the repaired row, still selected
+        });
+    }
+
+    /// <summary>
+    /// While the Recycle Bin asks about the original (Windows' question, for a share with none), the
+    /// row already shows the repaired recording, still selected; and a listing then leaves it to the
+    /// repair, even with the file changed under it.
+    /// </summary>
+    [Fact]
+    public void The_repaired_row_is_shown_and_kept_while_the_bin_asks()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            var path = TestAudio.UnfinishedWav(_dir.File("Take.wav"), 16000, 2.0);
+            var bin = Directory.CreateDirectory(_dir.File("bin")).FullName;
+            using var answered = new ManualResetEventSlim();
+            var asking = false;
+            using var list = new RecordingsViewModel(dispatcher, Opener(p => new FakePlayback(p)), recycle: (p, _) =>
+            {
+                Volatile.Write(ref asking, true);
+                answered.Wait(TimeSpan.FromSeconds(10));
+                File.Move(p, System.IO.Path.Combine(bin, System.IO.Path.GetFileName(p)));
+            });
+            var listed = 0;
+            list.FilesChanged += () => listed++;
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Unfinished);
+            list.Selected = list.Items[0];
+
+            var repair = list.RepairAsync(list.Items[0], IntPtr.Zero);
+            try
+            {
+                await TestUi.Until(() => Volatile.Read(ref asking));
+                var row = list.Items.Single(i => i.Path == path);
+                Assert.False(row.Unfinished);
+                Assert.Same(row, list.Selected);
+
+                using (var f = new FileStream(path, FileMode.Append)) f.WriteByte(0); // changed under its row
+                var before = listed;
+                list.Refresh();
+                await TestUi.Until(() => listed > before);
+                Assert.Same(row, list.Items.Single(i => i.Path == path));
+            }
+            finally
+            {
+                answered.Set();
+            }
+            Assert.Null(await repair);
         });
     }
 
@@ -367,6 +415,34 @@ public class PlayerViewModelTests : IDisposable
             Assert.False(Files.RecordingInfo.Inspect(path).Unfinished);
             Assert.True(Files.RecordingInfo.Inspect(_dir.File("Take (original).wav")).Unfinished); // the original, as it was
             await TestUi.Until(() => list.Items.Count == 2);
+        });
+    }
+
+    /// <summary>The bar's end, the furthest played while the length is unknown, is forgotten with the recording, and the bar told.</summary>
+    [Fact]
+    public void The_position_bar_forgets_how_far_the_last_recording_played()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            FakePlayback? fake = null;
+            using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path) { Duration = TimeSpan.Zero }));
+            var raised = new List<string?>();
+            player.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+            await player.PlayAsync(_dir.File("cut.wma"));
+            fake!.Seek(TimeSpan.FromSeconds(40));
+            await TestUi.Until(() => player.SliderMaximum > 39.9);
+            raised.Clear();
+            await player.PlayAsync(_dir.File("other.wma"));
+            Assert.Equal(1, player.SliderMaximum);
+            Assert.Contains(nameof(PlayerViewModel.SliderMaximum), raised);
+
+            fake!.Seek(TimeSpan.FromSeconds(40));
+            await TestUi.Until(() => player.SliderMaximum > 39.9);
+            raised.Clear();
+            await player.ReleaseAsync(_dir.File("other.wma"));
+            Assert.Equal(1, player.SliderMaximum);
+            Assert.Contains(nameof(PlayerViewModel.SliderMaximum), raised);
         });
     }
 

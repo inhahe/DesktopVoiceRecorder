@@ -75,6 +75,14 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     /// <summary>The furthest the recording loaded has played, for <see cref="SliderMaximum"/>: a seek back mustn't shrink the bar.</summary>
     private double _furthest;
 
+    /// <summary>Forgets the length and how far it played, for the next recording or none.</summary>
+    private void ForgetLength()
+    {
+        _furthest = 0;
+        DurationSeconds = 0;
+        Raise(nameof(SliderMaximum)); // even when the length was already unknown: the bar's end was the furthest
+    }
+
     /// <summary>Where playback is, in seconds; setting it (the position slider) seeks there.</summary>
     public double PositionSeconds
     {
@@ -139,8 +147,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         _ended = false;
         Error = null;
         IsOpening = true;
-        _furthest = 0;
-        DurationSeconds = 0;
+        ForgetLength();
         SetPosition(0);
         Raise(nameof(Path), nameof(Title), nameof(HasRecording));
 
@@ -247,8 +254,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         _path = null;
         Raise(nameof(Path), nameof(Title), nameof(HasRecording));
         IsOpening = false;
-        _furthest = 0;
-        DurationSeconds = 0;
+        ForgetLength();
         SetPosition(0);
         await Settled();
     }

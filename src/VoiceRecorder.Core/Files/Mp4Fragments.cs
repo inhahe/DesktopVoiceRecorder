@@ -15,11 +15,13 @@ internal static class Mp4Fragments
     /// </summary>
     public static TimeSpan? Duration(string path) => Read(path).Duration;
 
-    /// <summary>Whether <paramref name="path"/> is an MP4 in fragments (it has a top-level moof): plain-MP4-only players can't read it.</summary>
-    public static bool IsFragmented(string path) => Read(path).Fragmented;
-
-    /// <summary>One walk of the top-level boxes for both: the whole fragments' length, and whether there is a moof at all.</summary>
-    public static (TimeSpan? Duration, bool Fragmented) Read(string path)
+    /// <summary>
+    /// One walk of the top-level boxes for both: the whole fragments' length (as
+    /// <see cref="Duration"/>), and whether <paramref name="path"/> is in fragments at all (it has a
+    /// top-level moof), which plain-MP4-only players can't read. Unless <paramref name="measure"/>,
+    /// the length isn't wanted (it is null): only the boxes' headers are read, up to the first moof.
+    /// </summary>
+    public static (TimeSpan? Duration, bool Fragmented) Read(string path, bool measure = true)
     {
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
         var track = new Track();
@@ -48,8 +50,12 @@ internal static class Mp4Fragments
             }
             if (size < headerLength || offset + size > f.Length) break; // cut off: the box isn't whole
 
-            if (type == "moof") fragmented = true;
-            if (type is "moov" or "moof")
+            if (type == "moof")
+            {
+                fragmented = true;
+                if (!measure) break;
+            }
+            if (measure && (type is "moov" or "moof"))
             {
                 if (size > 16 << 20) return (null, fragmented); // no header of an audio file is this big
                 var body = new byte[size - headerLength];

@@ -12,8 +12,8 @@ namespace VoiceRecorder.Encoders;
 /// </summary>
 internal static class Mp4Remux
 {
-    /// <summary>Free space to leave on the drive beyond the copy itself.</summary>
-    private const long SpareBytes = 64L << 20;
+    /// <summary>How far a copy's length may stray from the take's: AAC codes 1024 frames at a time, and adds a frame of priming and one of padding.</summary>
+    internal static TimeSpan Tolerance(int sampleRate) => TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02);
 
     /// <summary>
     /// Replaces the fragmented MP4 at <paramref name="path"/> with a plain one of the same audio.
@@ -26,29 +26,27 @@ internal static class Mp4Remux
     /// <param name="recorded">How long the take is (its frames over its rate): the copy must be as long.</param>
     /// <param name="sampleRate">The take's rate, which sets the tolerance: AAC codes 1024 frames at a time.</param>
     /// <returns>Why it didn't, or null.</returns>
-    public static string? ToPlain(string path, TimeSpan recorded, int sampleRate)
-    {
-        var size = new FileInfo(path).Length;
-        var free = StorageInfo.FreeBytes(Path.GetDirectoryName(path)!);
-        if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
-        // Copying runs at hundreds of MB/s; this allows for a slow share and a stalled moment.
-        var tolerance = TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02); // a frame of priming, one of padding
-        return ToPlain(path, (p, abandoned) => Copy(p, p + ".remux", replace: true, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
-    }
+    public static string? ToPlain(string path, TimeSpan recorded, int sampleRate) =>
+        StorageInfo.RoomFor(Path.GetDirectoryName(path)!, new FileInfo(path).Length)
+        ?? Remux(path, path + ".remux", replace: true, recorded, sampleRate);
 
     /// <summary>
     /// Writes a plain MP4 of the fragmented one at <paramref name="source"/> to
-    /// <paramref name="destination"/>, leaving the source as it is: for a repair, which puts the
-    /// copy in place itself. The same checks, room and time limit as <see cref="ToPlain(string, TimeSpan, int)"/>.
+    /// <paramref name="destination"/>, leaving the source as it is: for a repair, which checks the
+    /// room for it and puts it in place itself. The same checks and time limit as
+    /// <see cref="ToPlain(string, TimeSpan, int)"/>.
     /// </summary>
     /// <returns>Why it couldn't, or null; on failure nothing is left at <paramref name="destination"/>.</returns>
-    public static string? WritePlain(string source, string destination, TimeSpan recorded, int sampleRate)
+    public static string? WritePlain(string source, string destination, TimeSpan recorded, int sampleRate) =>
+        Remux(source, destination, replace: false, recorded, sampleRate);
+
+    /// <summary>The copy (<see cref="Copy"/>) on a thread of its own, given up past a time limit set by the file's size.</summary>
+    private static string? Remux(string source, string destination, bool replace, TimeSpan recorded, int sampleRate)
     {
-        var size = new FileInfo(source).Length;
-        var free = StorageInfo.FreeBytes(Path.GetDirectoryName(destination)!);
-        if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
-        var tolerance = TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02);
-        return ToPlain(source, (p, abandoned) => Copy(p, destination, replace: false, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
+        // Copying runs at hundreds of MB/s; this allows for a slow share and a stalled moment.
+        var limit = TimeSpan.FromSeconds(30 + new FileInfo(source).Length / (1 << 20));
+        var tolerance = Tolerance(sampleRate);
+        return ToPlain(source, (p, abandoned) => Copy(p, destination, replace, recorded, tolerance, abandoned), limit);
     }
 
     /// <summary>
@@ -156,17 +154,7 @@ internal static class Mp4Remux
             MF.Release(reader);
             MF.Release(type);
             MF.Release(attributes);
-            if (!replaced)
-            {
-                try
-                {
-                    File.Delete(temp);
-                }
-                catch (Exception d) when (d is IOException or UnauthorizedAccessException)
-                {
-                    // Left beside it; the list doesn't show it.
-                }
-            }
+            if (!replaced) StorageInfo.TryDelete(temp);
         }
     }
 

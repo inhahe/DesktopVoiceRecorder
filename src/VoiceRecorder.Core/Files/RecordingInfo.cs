@@ -27,8 +27,8 @@ public static class RecordingInfo
     /// <summary>
     /// The length of the audio in <paramref name="path"/> (see <see cref="Duration"/>), and whether
     /// it is unfinished: a WAV whose sizes were never filled in, an M4A in fragments, a WMA whose
-    /// header has no length. Any file can sit in the folder, damaged or not: a file that can't be
-    /// read is of unknown length, not an error.
+    /// header has no length; one with audio to keep, which a repair can make whole. Any file can sit
+    /// in the folder, damaged or not: a file that can't be read is of unknown length, not an error.
     /// </summary>
     /// <param name="asExtension">Read it as this type (".wav", say) rather than by its own extension: a repair's copy, named <c>.repairing</c> until it takes the recording's place.</param>
     public static Inspection Inspect(string path, string? asExtension = null)
@@ -50,9 +50,13 @@ public static class RecordingInfo
                 // data says, or the length is unknown, never 0.
                 case ".m4a" or ".mp4":
                 {
+                    // The fragments are only measured when Media Foundation doesn't know the length:
+                    // otherwise the walk reads box headers, not a finished file's whole index.
                     var d = MediaFoundationDuration(path);
-                    var (measured, fragmented) = Mp4Fragments.Read(path);
-                    return new(d > TimeSpan.Zero ? d : measured, fragmented);
+                    var known = d > TimeSpan.Zero;
+                    var (measured, fragmented) = Mp4Fragments.Read(path, measure: !known);
+                    var length = known ? d : measured;
+                    return new(length, fragmented && length is not null);
                 }
                 case ".wma":
                 {

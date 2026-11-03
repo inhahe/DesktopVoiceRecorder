@@ -13,7 +13,7 @@ namespace VoiceRecorder.Tests;
 /// </summary>
 public class M4aTests
 {
-    private const int Rate = 48000;
+    internal const int Rate = 48000;
 
     private static readonly AudioFormatSpec Spec =
         EncoderCatalog.Probe().For(AudioFormat.M4a).Resolve(new AudioFormatSpec(AudioFormat.M4a, Rate, 1, 128));
@@ -31,7 +31,7 @@ public class M4aTests
     /// Encodes <paramref name="pcm"/> a tenth of a second at a time; after <paramref name="copyAfter"/>
     /// seconds, copies the file as it stands, which is what a crash at that moment would leave.
     /// </summary>
-    private static (string Path, string? Copy) Encode(TestAudio.TempDir dir, float[] pcm, double? copyAfter = null, bool finish = true)
+    internal static (string Path, string? Copy) Encode(TestAudio.TempDir dir, float[] pcm, double? copyAfter = null, bool finish = true)
     {
         var path = dir.File("t.m4a");
         string? copy = null;
@@ -123,7 +123,8 @@ public class M4aTests
 
     /// <summary>
     /// A take cut off inside its first fragment's audio has no whole fragment to measure: its length
-    /// is unknown ("?" in the list), not the 0 Media Foundation reports for it.
+    /// is unknown ("?" in the list), not the 0 Media Foundation reports for it. Nor is it marked
+    /// for repair: it holds nothing a repair could keep.
     /// </summary>
     [Fact]
     public void A_take_cut_off_inside_its_first_fragment_has_no_known_length()
@@ -142,6 +143,8 @@ public class M4aTests
 
         using (var reader = new MediaFoundationReader(cut)) Assert.Equal(0, reader.Length);
         Assert.Null(RecordingInfo.Duration(cut));
+        Assert.True(Mp4Fragments.Read(cut).Fragmented);
+        Assert.False(RecordingInfo.Inspect(cut).Unfinished);
     }
 
     /// <summary>A take whose encoder never finished (the app's unhandled-error path): a fragmented file that plays.</summary>

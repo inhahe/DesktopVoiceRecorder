@@ -519,7 +519,9 @@ its error changes, and after every listing, since a file that changed is listed 
 being opened is marked as playing, which it is about to; one that couldn't be opened or played is
 still named in the player (Play tries again) but not marked, the bar saying why. A rename replaces
 the row at once, its length and selection kept, rather than at the next listing, which a slow
-share can keep waiting, so the mark goes with it.
+share can keep waiting, so the mark goes with it. A row renamed before its length was read is
+measured itself: the old name's probe lands on the old row, and a listing doesn't probe a row it
+already has.
 
 Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`). The app asks first, so
 Windows' own confirmation is off, but not its warning for a file that can't be recycled
@@ -535,9 +537,11 @@ length:
 
 - a WMA that Media Foundation calls 0 long and whose packets give a length (`AsfPackets`): its
   header is still the one written at the start;
-- an M4A or MP4 with a top-level `moof`: recorded in fragments and never rewritten as a plain MP4
-  (a take cut off, or finished with `FinishQuickly`). `Mp4Fragments.Read` walks the top-level boxes
-  once for both this and the fragments' length;
+- an M4A or MP4 with a top-level `moof` and audio to keep (a length, Media Foundation's or its
+  whole fragments'): recorded in fragments and never rewritten as a plain MP4 (a take cut off, or
+  finished with `FinishQuickly`). One cut off inside its first fragment has nothing to keep, so it
+  isn't marked. `Mp4Fragments.Read` walks the top-level boxes once for both; it reads the boxes'
+  bodies, to measure the fragments, only when Media Foundation doesn't know the length;
 - a RIFF WAV whose data size was never filled in (0xFFFFFFFF) or claims more than is on disk
   (`WavLayout.SizesRight`). RF64 isn't repaired.
 
@@ -547,19 +551,29 @@ copy:
 
 1. The player lets go of the file, and `RecordingRepair.WriteRepaired` writes the whole copy beside
    it as `<name>.repairing`, once the drive has room for it and 64 MB to spare (a take may be
-   recording there): the WMA through `AsfPackets.OpenRepaired`, the M4A remuxed straight from the
+   recording there; `StorageInfo.RoomFor`, which the finish-time rewrite asks too): the WMA through `AsfPackets.OpenRepaired`, the M4A remuxed straight from the
    recording by `Mp4Remux.WritePlain` against the length its fragments give, the WAV with both
    sizes filled in and cut to its last whole frame.
 2. The copy only counts once it reads back, as the recording's own type (`Inspect`'s
-   `asExtension`: the copy's name ends in `.repairing`), as finished and within 0.1 s of the
-   recording's length. Any failure so far removes the copy and leaves the recording as it was.
-3. `File.Replace` puts the copy in the recording's place in one step, keeping the original as
-   `<name> (original).<ext>` (numbered if taken), and the recording's creation and modified times are
-   put back, so its row keeps its place in a newest-first list.
-4. The original goes to the Recycle Bin. Should the bin refuse it (a share with none), it stays
-   beside the repaired one, listed, and the user is told so.
+   `asExtension`: the copy's name ends in `.repairing`), as finished and as long as the recording:
+   within 0.1 s for WMA and WAV, and for an M4A within the remux's own tolerance
+   (`Mp4Remux.Tolerance`: AAC's 1024-frame blocks are longer at a low rate), so a copy the remux
+   accepts isn't refused here. Any failure so far removes the copy and leaves the recording as it
+   was.
+3. `RecordingsViewModel.PutInPlace` puts the copy in the recording's place in one step
+   (`File.Replace`), keeping the original as `<name> (original).<ext>` (numbered if taken), and puts
+   the recording's creation and modified times back (in UTC, which the hour a clock change repeats
+   can't confuse), so its row keeps its place in a newest-first list; dates that can't be set are
+   logged, and the repair stands. `ReplaceFile` can fail having moved the recording aside already:
+   then the recording goes back to its name. The copy is only removed while the recording is in
+   place; should it not be, both stay, and the message says where.
+4. The row is replaced with what is now on disk, keeping its selection, before the bin step, whose
+   question (a share with no bin) can wait on the user. Until the repair ends, a listing leaves the
+   row alone, though its file changed: a row removed and listed anew loses its selection.
+5. The original goes to the Recycle Bin. Should the bin refuse it, it stays beside the repaired
+   one, listed, and the user is told so.
 
-The row is replaced at once with what is now on disk, keeping its selection. A `.repairing` file
+A `.repairing` file
 left by an app ended mid-repair is removed at a later listing, once ten minutes old, as an M4A
 rewrite's leftover is, but only while its recording is there: with the swap in one step, a copy only
 exists before it, and one whose recording has gone may be all that is left of it. The recycle step
@@ -663,11 +677,11 @@ once the window has a handle and again after Settings.
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
-| `RepairTests` | Unfinished recordings told from finished ones, and made whole: a WMA cut off mid-take (its corrected header written out, then seekable), an M4A left in fragments (rewritten as a plain MP4), a WAV whose sizes were never written (filled in, its samples unchanged, a stray byte dropped), each as long as before, read back as its own type though named `.repairing`; finished WMA, M4A and WAV not marked. |
-| `RecordingsViewModelTests` | Renaming (the extension kept, never overwriting, a change of case alone, a name Windows won't take, the list following at once); leftover copies swept: an M4A rewrite's once stale, a repair's only while its recording is there. |
-| `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take cut off inside its first fragment's audio of unknown length rather than 0; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
+| `RepairTests` | Unfinished recordings told from finished ones, and made whole: a WMA cut off mid-take (its corrected header written out, then seekable), an M4A left in fragments (rewritten as a plain MP4), a WAV whose sizes were never written (filled in, its samples unchanged, a stray byte dropped), each as long as before, read back as its own type though named `.repairing`; an M4A as a crash leaves it (copied mid-take) repaired too; finished WMA, M4A and WAV not marked. |
+| `RecordingsViewModelTests` | Renaming (the extension kept, never overwriting, a change of case alone, a name Windows won't take, the list following at once, a row renamed before its length was read measured); leftover copies swept: an M4A rewrite's once stale, a repair's only while its recording is there; a repair's swap failing halfway putting the recording back, and one that can't keeping the copy. |
+| `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take cut off inside its first fragment's audio of unknown length rather than 0, and not marked for repair; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
-| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing, the list marking the recording in the player (playing, paused, another chosen, a row listed anew, renamed before the next listing) but not one that wouldn't open, a repair putting the whole copy in place (its dates kept, its row still selected) and the original in the Recycle Bin, or beside it when the bin refuses it; the position bar's end before anything is loaded, and kept after a seek back. |
+| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing, the list marking the recording in the player (playing, paused, another chosen, a row listed anew, renamed before the next listing) but not one that wouldn't open, a repair putting the whole copy in place (its dates kept, its row still selected) and the original in the Recycle Bin, or beside it when the bin refuses it, the repaired row shown and left alone by a listing while the bin asks; the position bar's end before anything is loaded, kept after a seek back, and forgotten with the recording. |
 | `PlaybackMetersTests` | The playback meters on a hand-stepped clock: a block shown once it is heard, not when handed to the output; sound heard long before a read not shown, and the bars starting afresh after it; what the device had before a seek still shown; a pause holding the queue until Play; a rate the spectrum can't analyse still showing its level. |
 | `ExclusiveCaptureTests` | Integer and float samples read with their sign and their channels mapped, the mode stored by name, which rates are captured as they are, and the panel's notes (native, falling back, and left to the window during a take); with `RecorderTests`, an exclusive open refused recording shared and saying why. |
 | `KeyboardLayoutsTests` | Ctrl+Alt typing a character with AltGr (German, loaded for the test and unloaded after when the machine hasn't it) and the default shortcuts typing nothing; nothing typed without Ctrl and Alt together. |
