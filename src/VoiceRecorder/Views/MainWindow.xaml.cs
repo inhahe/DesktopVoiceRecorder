@@ -75,7 +75,7 @@ public partial class MainWindow : Window, IMainView
     // --- first run ---------------------------------------------------------------------
 
     /// <summary>Asks where recordings go; on first run, offers the default folder as well.</summary>
-    public void AskForFolder(bool firstRun)
+    public async void AskForFolder(bool firstRun)
     {
         var dialog = new FirstRunWindow(AppSettings.DefaultSaveDirectory) { Owner = this };
         dialog.ShowDialog();
@@ -85,8 +85,8 @@ public partial class MainWindow : Window, IMainView
             FirstRunWindow.Answer.Choose => PickFolder(AppSettings.DefaultSaveDirectory),
             _ => null,
         };
-        if (folder is not null && _vm.SetFolder(folder)) return;
-        if (firstRun && _vm.SetFolder(AppSettings.DefaultSaveDirectory))
+        if (folder is not null && await _vm.SetFolderAsync(folder)) return;
+        if (firstRun && await _vm.SetFolderAsync(AppSettings.DefaultSaveDirectory))
             _vm.SetStatus($"Recordings will be saved in {AppSettings.DefaultSaveDirectory}. Change it under Next recording › Change….");
     }
 
@@ -118,6 +118,17 @@ public partial class MainWindow : Window, IMainView
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        if (_vm.IsStarting)
+        {
+            // A take still starting is discarded rather than started, once it settles (which can
+            // take a dropped share's timeout); then close. Out of sight meanwhile: the user is done.
+            e.Cancel = true;
+            _vm.CancelStart();
+            SavePlacement();
+            Hide();
+            _ = CloseWhenStartSettled();
+            return;
+        }
         if (_closingAfterStop || !(_vm.IsRecording || _vm.Recorder.State == Recording.RecorderState.Saving))
         {
             SavePlacement();
@@ -134,6 +145,12 @@ public partial class MainWindow : Window, IMainView
             MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
         if (answer != MessageBoxResult.OK) return;
         _ = StopThenClose();
+    }
+
+    private async Task CloseWhenStartSettled()
+    {
+        await _vm.WhenStartSettled;
+        Close();
     }
 
     private async Task StopThenClose()
@@ -166,21 +183,23 @@ public partial class MainWindow : Window, IMainView
 
     private void OnSettings(object sender, RoutedEventArgs e) => OpenSettings();
 
-    private void OpenSettings()
+    private async void OpenSettings()
     {
         var device = InputDevices.Effective(_vm.Recorder.Inputs, _vm.Recorder.Input);
         var settingsVm = new SettingsViewModel(_vm.Settings, _vm.Catalog, device);
-        var window = new SettingsWindow(settingsVm, _vm.IsRecording) { Owner = this };
+        var window = new SettingsWindow(settingsVm, _vm.IsRecording || _vm.IsStarting) { Owner = this };
         if (window.ShowDialog() != true) return;
         var oldFolder = _vm.Settings.EffectiveSaveDirectory;
-        if (!string.Equals(settingsVm.Folder, oldFolder, StringComparison.OrdinalIgnoreCase)
-            && MainViewModel.CanWriteTo(settingsVm.Folder) is { } problem)
+        var folder = settingsVm.Folder;
+        if (!string.Equals(folder, oldFolder, StringComparison.OrdinalIgnoreCase))
         {
-            ShowError("Can't save there", $"Recordings can't be saved in {settingsVm.Folder}:\n\n{problem}");
+            // The rest of the settings apply now; the folder once the check (off the UI thread) passes.
             settingsVm.Folder = oldFolder;
+            _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
+            await _vm.SetFolderAsync(folder);
+            return;
         }
-        var oldDefaults = settingsVm.Apply();
-        _vm.OnSettingsApplied(oldDefaults, oldFolder);
+        _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();
@@ -223,9 +242,12 @@ public partial class MainWindow : Window, IMainView
 
     private void OnOpenRecording(object sender, RoutedEventArgs e) => OpenRecording();
 
-    private void OpenRecording()
+    /// <summary>Opens the recording in the player Windows associates with it; off the UI thread, since Windows looks at the file first.</summary>
+    private async void OpenRecording()
     {
-        if (CurrentRecording is { IsRecording: false } r) Shell.Open(r.Path);
+        if (CurrentRecording is not { IsRecording: false } r) return;
+        if (await Task.Run(() => Shell.TryOpen(r.Path)) is { } problem)
+            ShowError("Can't open the recording", $"Windows couldn't open {r.Name}:\n\n{problem}");
     }
 
     private void OnRevealRecording(object sender, RoutedEventArgs e)
@@ -241,7 +263,7 @@ public partial class MainWindow : Window, IMainView
 
     private void OnRenameRecording(object sender, RoutedEventArgs e) => RenameRecording();
 
-    private void RenameRecording()
+    private async void RenameRecording()
     {
         if (CurrentRecording is not { } r) return;
         if (r.IsRecording)
@@ -255,20 +277,31 @@ public partial class MainWindow : Window, IMainView
             Owner = this,
         };
         if (prompt.ShowDialog() != true) return;
-        if (_vm.Recordings.Rename(r, prompt.Value) is { } problem) ShowError("Couldn't rename", problem);
+        if (await _vm.Recordings.RenameAsync(r, prompt.Value) is { } problem) ShowError("Couldn't rename", problem);
     }
 
     private void OnDeleteRecording(object sender, RoutedEventArgs e) => DeleteRecordings();
 
-    private void DeleteRecordings()
+    private async void DeleteRecordings()
     {
         var items = SelectedRecordings.Where(r => !r.IsRecording).ToList();
         if (items.Count == 0) return;
         var what = items.Count == 1 ? items[0].Name : $"these {items.Count} recordings";
         if (MessageBox.Show(this, $"Move {what} to the Recycle Bin?", "Delete", MessageBoxButton.OKCancel,
                 MessageBoxImage.Question, MessageBoxResult.OK) != MessageBoxResult.OK) return;
-        if (_vm.Recordings.Delete(items, new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } problem)
-            ShowError("Couldn't delete", problem);
+        // The window's content waits while Windows works, and may ask, off the UI thread: nothing
+        // here should act on files being deleted.
+        RecordingsGrid.IsEnabled = false;
+        string? problem;
+        try
+        {
+            problem = await _vm.Recordings.DeleteAsync(items, new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        }
+        finally
+        {
+            RecordingsGrid.IsEnabled = true;
+        }
+        if (problem is not null) ShowError("Couldn't delete", problem);
     }
 
     private void OnRecordingsKeyDown(object sender, KeyEventArgs e)

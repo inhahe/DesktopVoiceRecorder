@@ -59,7 +59,12 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   fails is logged; applying the answer is the window's own code, so a failure there goes to the
   app's handler for UI errors instead, and neither stops later queries. No
   command's `CanExecute` touches a drive, since WPF re-evaluates those on every input event. What
-  is left on the UI thread runs only when the user acts on the folder (see `known-issues.md`).
+  the user starts runs off the UI thread too, each with its own await: Record (see *Recording start
+  flow*), choosing a folder (the test write, while the window says it is checking), Open folder,
+  opening, revealing and renaming a recording, and setting up the folder's watcher (one set up for
+  a folder changed again meanwhile is thrown away). Sending recordings to the Recycle Bin runs on
+  an STA thread of its own (`StaThread`; the shell's file operation needs one), owned by the
+  window for any question Windows asks, with the list disabled meanwhile.
 - **Every encoder call happens on the processing thread.** Start, encode, finish and abort. Media
   Foundation's sink writer belongs to the apartment that created it and can't be marshalled out of
   it; started on the UI's STA thread and fed from the MTA processing thread, it failed its first
@@ -78,16 +83,26 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 1. **Record** (`MainViewModel.Record`): the name must validate (`FileNaming.Validate`, which also
    refuses Windows' reserved names and a trailing dot); then the input gate: if the chosen input
    isn't attached, the "Input not connected" banner goes up instead (see *A missing input asks*).
-2. `Begin` reserves the file: `FileNaming.ReserveUniqueFile` *creates* the first free `name.ext`,
-   `name_2.ext`, … with `CreateNew`. Creating rather than checking is what makes "never overwrites"
-   hold against a file appearing between the check and the open.
-3. `Recorder.StartRecording` resolves the input again, builds the engine (which starts the encoder
-   on its thread, overwriting the reserved empty file) and opens the capture stream. Any failure,
-   the input having gone between the check and the open included, aborts the encoder and removes
-   the reservation if it is still empty: `StartRecording` does it itself, so no caller's error path
-   can forget it and leave a zero-byte file in the list.
-4. Only once that succeeded is the typed base name remembered (`AppSettings.RememberBaseName`), and
+2. `Begin` shows "Starting…" (`IsStarting`, Record disabled) and does the parts that wait on the
+   drive off the UI thread, since a save folder on a share that has dropped takes the OS's timeout
+   (tens of seconds) to fail. It reserves the file: `FileNaming.ReserveUniqueFile` *creates* the
+   first free `name.ext`, `name_2.ext`, … with `CreateNew`. Creating rather than checking is what
+   makes "never overwrites" hold against a file appearing between the check and the open.
+3. `Recorder.PrepareTake`, still off the UI thread, builds the engine, which starts the encoder on
+   its own thread, opening the reserved file. It touches none of the recorder's state (the one
+   member that may run elsewhere), and the engine leaves the shared meters alone, since monitoring
+   may still be feeding them.
+4. Back on the UI thread, `Recorder.StartRecording(PreparedTake)` resolves the input again, stops
+   monitoring, queues the meters' reset on the new engine and opens the capture stream. Any
+   failure, the input having gone meanwhile included, aborts the encoder and removes the
+   reservation if it is still empty: the recorder does it itself, so no caller's error path can
+   forget it and leave a zero-byte file in the list. A take that is prepared but never started
+   (the window was closed meanwhile) is disposed, which does the same.
+5. Only once that succeeded is the typed base name remembered (`AppSettings.RememberBaseName`), and
    the panel locks into "This recording".
+
+Closing the window during "Starting…" hides it, calls the start off (a take that gets prepared is
+discarded rather than started, and no error is shown), and closes once it has settled.
 
 ## The next-recording panel
 

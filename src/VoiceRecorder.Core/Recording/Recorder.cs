@@ -40,7 +40,8 @@ public sealed record StopReport(string? File, string? Error, long ClippedSamples
 /// <para>Single-threaded by contract: every public member is called on one thread (the UI's), and
 /// everything that arrives from elsewhere (device notifications, a capture stream dying, the
 /// encoder failing) is posted to that thread through the <c>post</c> delegate before it touches any
-/// state. So no state here needs a lock.</para>
+/// state. So no state here needs a lock. The one exception is <see cref="PrepareTake"/>, which
+/// touches none of it and exists to be run elsewhere, since starting an encoder waits on the drive.</para>
 /// <para>The rules for a chosen input are <see cref="InputDevices"/>': a missing input pauses and
 /// asks, never falls back. <see cref="SyncInput"/> applies them after every device change and every
 /// selection change.</para>
@@ -243,15 +244,56 @@ public sealed class Recorder : IDisposable
     public void StartRecording(AudioFormatSpec spec, string path)
     {
         if (State is RecorderState.Recording or RecorderState.Saving) throw new InvalidOperationException("Already recording.");
+        if (InputDevices.Effective(Inputs, _input) is null)
+        {
+            DeleteIfEmpty(path);
+            throw new InputUnavailableException(_input); // before any encoder is started for nothing
+        }
+        StartRecording(PrepareTake(spec, path));
+    }
+
+    /// <summary>
+    /// Makes a take ready to start: its engine built and its encoder started, which opens
+    /// <paramref name="path"/> (an existing empty file the caller reserved). Starting the encoder
+    /// touches the drive, which on a network share that has dropped can take the OS's timeout, so
+    /// this may run on any thread: it touches none of the recorder's state. If the encoder can't
+    /// start, the reservation is removed and the error thrown.
+    /// </summary>
+    public PreparedTake PrepareTake(AudioFormatSpec spec, string path)
+    {
+        try
+        {
+            return new PreparedTake(spec, path, NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path)));
+        }
+        catch
+        {
+            DeleteIfEmpty(path);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Starts recording <paramref name="take"/> (see <see cref="PrepareTake"/>): stops monitoring if
+    /// it was on and opens the chosen input. The take is the recorder's from here: if it can't
+    /// start, it is discarded, reservation and all, and the error thrown.
+    /// </summary>
+    /// <exception cref="InputUnavailableException">The chosen input isn't attached. Nothing is recorded in its place.</exception>
+    /// <exception cref="CaptureDeviceLostException">The device went during the open, and isn't listed any more.</exception>
+    /// <exception cref="MicrophoneAccessDeniedException">Windows' privacy settings block the microphone.</exception>
+    public void StartRecording(PreparedTake take)
+    {
+        var (spec, path) = (take.Spec, take.Path);
         CaptureEngine? engine = null;
         InputOption target;
         CaptureDeviceLostException? lost = null;
         try
         {
+            if (State is RecorderState.Recording or RecorderState.Saving) throw new InvalidOperationException("Already recording.");
             target = InputDevices.Effective(Inputs, _input) ?? throw new InputUnavailableException(_input);
             if (State == RecorderState.Monitoring) StopMonitoring();
-            // The engine starts the encoder on its own thread, and throws here if that fails.
-            engine = NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path));
+            engine = take.Claim();
+            engine.Gain = Gain.Linear(_gainDb); // may have changed since the take was prepared
+            engine.ResetMeters(); // queued: cleared on its thread before any audio, now nothing else feeds them
             try
             {
                 _stream = _backend.Open(target.Id, spec.SampleRate, spec.Channels, CaptureMode, engine);
@@ -264,6 +306,7 @@ public sealed class Recorder : IDisposable
         catch
         {
             engine?.Dispose(); // aborts the encoder, which deletes its output
+            take.Dispose();
             DeleteIfEmpty(path);
             throw;
         }
@@ -290,7 +333,7 @@ public sealed class Recorder : IDisposable
     /// failed to finalise left before writing anything. Never touches one with data in it.
     /// </summary>
     /// <returns>Whether the file was empty and is gone.</returns>
-    private static bool DeleteIfEmpty(string path)
+    internal static bool DeleteIfEmpty(string path)
     {
         if (StorageInfo.FileLength(path) != 0) return false; // data in it, gone, or unreadable
         try
@@ -471,6 +514,7 @@ public sealed class Recorder : IDisposable
         _monitorRate = sampleRate;
         _monitorChannels = channels;
         _engine = NewEngine(sampleRate, channels, encoder: null);
+        _engine.ResetMeters();
         State = RecorderState.Monitoring;
         InputProblem = null;
         _flakyCount = 0;

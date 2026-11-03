@@ -8,17 +8,29 @@ namespace VoiceRecorder.App.Infrastructure;
 /// <summary>What the app asks of the Windows shell: opening things, revealing files, flashing the taskbar.</summary>
 internal static partial class Shell
 {
-    /// <summary>Opens a file, folder or URI with whatever Windows associates with it.</summary>
+    /// <summary>Opens a file, folder or URI with whatever Windows associates with it, saying so if it can't.</summary>
     public static void Open(string target)
+    {
+        if (TryOpen(target) is { } problem)
+            MessageBox.Show($"Windows couldn't open {target}:\n\n{problem}", "Voice Recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>
+    /// Opens a file, folder or URI with whatever Windows associates with it. Any thread (Windows
+    /// looks at the target first, which for a folder on a dropped share waits on the drive).
+    /// </summary>
+    /// <returns>Why it couldn't, or null.</returns>
+    public static string? TryOpen(string target)
     {
         try
         {
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            return null;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             AppLog.Error($"Couldn't open {target}", e);
-            MessageBox.Show($"Windows couldn't open {target}:\n\n{e.Message}", "Voice Recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return e.Message;
         }
     }
 

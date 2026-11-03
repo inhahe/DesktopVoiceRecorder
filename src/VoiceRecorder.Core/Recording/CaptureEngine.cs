@@ -47,7 +47,12 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     private bool _completed;
     private bool _analyzerFailed; // the processing thread's own
 
-    /// <summary>Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.</summary>
+    /// <summary>
+    /// Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.
+    /// Any thread may build one: the shared meters are left alone until <see cref="ResetMeters"/>,
+    /// which the recorder queues once this engine is the one feeding them (another may still be,
+    /// while a take is prepared during monitoring).
+    /// </summary>
     /// <param name="sampleRate">Frames per second of the audio that will arrive.</param>
     /// <param name="channels">Channels per frame of every buffer that will arrive.</param>
     /// <param name="encoder">Encoder for the processed audio, not yet started; null for monitoring.</param>
@@ -63,8 +68,6 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _meter = meter;
         _onStreamEnded = onStreamEnded;
         _onEncoderFailed = onEncoderFailed;
-        _analyzer.Reset();
-        _meter.Reset();
         _thread = new Thread(Run) { Name = "capture-processing", IsBackground = true, Priority = ThreadPriority.AboveNormal };
         _thread.SetApartmentState(ApartmentState.MTA);
         _thread.Start();

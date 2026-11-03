@@ -74,6 +74,13 @@ internal sealed class FakeStream(InputOption device, int channels, CaptureMode m
         sink.OnAudio(this, Enumerable.Repeat(value, frames * channels).ToArray());
     }
 
+    /// <summary>Delivers these interleaved samples, as the device would.</summary>
+    public void Push(float[] interleaved)
+    {
+        if (Disposed) throw new InvalidOperationException("Pushing into a closed stream.");
+        sink.OnAudio(this, interleaved);
+    }
+
     public void End(Exception error) => sink.OnStreamEnded(this, error);
 
     public void Lose() => End(new CaptureDeviceLostException($"{device.Name} was disconnected."));
@@ -99,9 +106,15 @@ internal sealed class FakeEncoder(AudioFormatSpec spec, string path) : IPcmEncod
 
     public float LastSample;
 
+    /// <summary>Starting throws this, as an encoder that can't open its file would.</summary>
+    public Exception? FailStart;
+
     private int _buffers;
 
-    public void Start() { }
+    public void Start()
+    {
+        if (FailStart is { } e) throw e;
+    }
 
     public void Encode(ReadOnlySpan<float> interleaved)
     {
@@ -818,6 +831,70 @@ public class RecorderTests : IDisposable
         var report = Stop();
         Assert.Equal(new FileInfo(path).Length, report.Bytes);
         Assert.True(report.Bytes > 0);
+    }
+
+    /// <summary>
+    /// A take is prepared off the owning thread (its encoder start waits on the drive) and started
+    /// on it; meanwhile monitoring goes on, its meters untouched by the preparing.
+    /// </summary>
+    [Fact]
+    public async Task A_take_prepared_elsewhere_starts_and_leaves_monitoring_alone_until_then()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        var monitor = _backend.Live!;
+        monitor.Push(TestAudio.Sine(4800, 1, 48000, 1000, 0.8f));
+        Pump(() => _recorder.TakeSpectrumBands().Max() > 0.5f);
+        var path = _dir.File("prepared.wav");
+        File.WriteAllText(path, "");
+        var take = await Task.Run(() => _recorder.PrepareTake(Spec, path));
+        Assert.True(_recorder.TakeSpectrumBands().Max() > 0.5f, "preparing a take cleared the meters monitoring is using");
+        Assert.Equal(RecorderState.Monitoring, _recorder.State);
+
+        _recorder.StartRecording(take);
+        Assert.Equal(RecorderState.Recording, _recorder.State);
+        Assert.True(monitor.Disposed);
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        Assert.Equal(path, Stop().File);
+    }
+
+    [Fact]
+    public void A_prepared_take_never_started_removes_its_reservation()
+    {
+        var path = _dir.File("abandoned.wav");
+        File.WriteAllText(path, "");
+        var take = _recorder.PrepareTake(Spec, path);
+        take.Dispose();
+        Assert.True(_encoders[0].Aborted);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void A_take_whose_input_went_while_it_was_prepared_is_discarded()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("input-went.wav");
+        File.WriteAllText(path, "");
+        var take = _recorder.PrepareTake(Spec, path);
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.Throws<InputUnavailableException>(() => _recorder.StartRecording(take));
+        Assert.True(_encoders[0].Aborted);
+        Assert.False(File.Exists(path));
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+
+    [Fact]
+    public void A_take_whose_encoder_cant_start_removes_its_reservation()
+    {
+        using var recorder = new Recorder(_backend, (spec, path) => new FakeEncoder(spec, path) { FailStart = new IOException("the share is gone") },
+            a => { lock (_posted) _posted.Enqueue(a); }, _ => long.MaxValue);
+        var path = _dir.File("cant-start.wav");
+        File.WriteAllText(path, "");
+        var error = Assert.Throws<IOException>(() => recorder.PrepareTake(Spec, path));
+        Assert.Contains("share", error.Message);
+        Assert.False(File.Exists(path));
     }
 
     /// <summary>The app exiting while monitoring, or mid-take, disposes cleanly (and the take is kept).</summary>

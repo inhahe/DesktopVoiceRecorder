@@ -156,42 +156,66 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// <summary>Files appeared, went or changed in the folder.</summary>
     public event Action? FilesChanged;
 
-    /// <summary>Starts listing and watching <paramref name="folder"/>.</summary>
+    /// <summary>
+    /// Starts listing and watching <paramref name="folder"/>. Both wait on the drive, so both run
+    /// off the UI thread; a watcher set up for a folder that has been changed again meanwhile is
+    /// thrown away rather than kept.
+    /// </summary>
     public void SetFolder(string folder)
     {
         if (string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase) && _watcher is not null) return;
         _folder = folder;
         _watcher?.Dispose();
         _watcher = null;
+        Raise(nameof(Folder), nameof(FolderName));
+        Refresh();
+        _ = WatchAsync(folder, ++_watchRequest);
+    }
+
+    private int _watchRequest;
+    private bool _disposed;
+
+    private async Task WatchAsync(string folder, int request)
+    {
+        var watcher = await Task.Run(() => Watch(folder));
+        if (request != _watchRequest || _disposed)
+        {
+            watcher?.Dispose();
+            return;
+        }
+        _watcher = watcher;
+    }
+
+    /// <summary>A watcher on <paramref name="folder"/>, raising events; null if it doesn't exist (yet) or can't be watched.</summary>
+    private FileSystemWatcher? Watch(string folder)
+    {
         try
         {
-            if (Directory.Exists(folder))
+            if (!Directory.Exists(folder)) return null; // watched once a take creates it (SetFolder again)
+            var watcher = new FileSystemWatcher(folder)
             {
-                _watcher = new FileSystemWatcher(folder)
-                {
-                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
-                    IncludeSubdirectories = false,
-                };
-                FileSystemEventHandler changed = (_, _) => ScheduleRefresh();
-                _watcher.Created += changed;
-                _watcher.Deleted += changed;
-                // The take being recorded changes every second; its size is updated directly
-                // (UpdateRecordingSize) rather than by re-listing the whole folder each time.
-                _watcher.Changed += (_, e) =>
-                {
-                    if (!string.Equals(e.FullPath, _recordingPath, StringComparison.OrdinalIgnoreCase)) ScheduleRefresh();
-                };
-                _watcher.Renamed += (_, _) => ScheduleRefresh();
-                _watcher.Error += (_, _) => ScheduleRefresh();
-                _watcher.EnableRaisingEvents = true;
-            }
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                IncludeSubdirectories = false,
+            };
+            FileSystemEventHandler changed = (_, _) => ScheduleRefresh();
+            watcher.Created += changed;
+            watcher.Deleted += changed;
+            // The take being recorded changes every second; its size is updated directly
+            // (UpdateRecordingSize) rather than by re-listing the whole folder each time.
+            watcher.Changed += (_, e) =>
+            {
+                if (!string.Equals(e.FullPath, _recordingPath, StringComparison.OrdinalIgnoreCase)) ScheduleRefresh();
+            };
+            watcher.Renamed += (_, _) => ScheduleRefresh();
+            watcher.Error += (_, _) => ScheduleRefresh();
+            watcher.EnableRaisingEvents = true;
+            return watcher;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
             AppLog.Error($"Can't watch {folder}", e);
+            return null;
         }
-        Raise(nameof(Folder), nameof(FolderName));
-        Refresh();
     }
 
     /// <summary>Marks the file a take is writing (null when none), so the list shows it as in progress.</summary>
@@ -303,47 +327,69 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
 
     // --- file operations --------------------------------------------------------------------
 
-    /// <summary>Renames a recording, keeping its extension. Returns why it couldn't, or null.</summary>
-    public string? Rename(RecordingItem item, string newBaseName)
+    /// <summary>
+    /// Renames a recording, keeping its extension; the file system's part off the UI thread, since
+    /// it waits on the drive.
+    /// </summary>
+    /// <returns>Why it couldn't, or null.</returns>
+    public async Task<string?> RenameAsync(RecordingItem item, string newBaseName)
     {
         if (FileNaming.Validate(newBaseName) is { } problem) return problem;
-        var target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(item.Path)!, newBaseName.Trim() + System.IO.Path.GetExtension(item.Path));
-        if (string.Equals(target, item.Path, StringComparison.Ordinal)) return null;
-        if (File.Exists(target) && !string.Equals(target, item.Path, StringComparison.OrdinalIgnoreCase))
-            return $"There is already a file called {System.IO.Path.GetFileName(target)}.";
-        try
+        var source = item.Path;
+        var target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, newBaseName.Trim() + System.IO.Path.GetExtension(source));
+        if (string.Equals(target, source, StringComparison.Ordinal)) return null;
+        var result = await Task.Run(() =>
         {
-            File.Move(item.Path, target);
-            AppLog.Info($"Renamed {item.Path} to {target}");
-            Refresh();
-            return null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return e.Message;
-        }
-    }
-
-    /// <summary>Sends recordings to the Recycle Bin. Returns why it couldn't, or null.</summary>
-    /// <param name="owner">The window Windows' own questions belong to (a file that can't be recycled is asked about).</param>
-    public string? Delete(IEnumerable<RecordingItem> items, IntPtr owner)
-    {
-        foreach (var item in items.ToList())
-        {
+            // A change of case alone is the same file to Windows, so not a clash.
+            if (File.Exists(target) && !string.Equals(target, source, StringComparison.OrdinalIgnoreCase))
+                return $"There is already a file called {System.IO.Path.GetFileName(target)}.";
             try
             {
-                RecycleBin.Send(item.Path, owner);
-                AppLog.Info($"Deleted {item.Path} (Recycle Bin)");
+                File.Move(source, target);
+                AppLog.Info($"Renamed {source} to {target}");
+                return null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Refresh();
                 return e.Message;
             }
-        }
+        });
         Refresh();
-        return null;
+        return result;
     }
 
-    public void Dispose() => _watcher?.Dispose();
+    /// <summary>
+    /// Sends recordings to the Recycle Bin, on a thread of its own: the shell's file operation waits
+    /// on the drive (the OS's timeout, on a share that has dropped) and needs an STA.
+    /// </summary>
+    /// <param name="owner">The window Windows' own questions belong to (a file that can't be recycled is asked about).</param>
+    /// <returns>Why it couldn't, or null.</returns>
+    public async Task<string?> DeleteAsync(IEnumerable<RecordingItem> items, IntPtr owner)
+    {
+        var paths = items.Select(i => i.Path).ToList();
+        var problem = await StaThread.Run(() =>
+        {
+            foreach (var path in paths)
+            {
+                try
+                {
+                    RecycleBin.Send(path, owner);
+                    AppLog.Info($"Deleted {path} (Recycle Bin)");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return e.Message;
+                }
+            }
+            return (string?)null;
+        });
+        Refresh();
+        return problem;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _watcher?.Dispose();
+    }
 }

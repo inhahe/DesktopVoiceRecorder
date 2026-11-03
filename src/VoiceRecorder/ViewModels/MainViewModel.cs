@@ -81,6 +81,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private bool _isClipping;
     private string? _liveFileText;
     private int _ticks;
+    private bool _isStarting;
+    private bool _startCancelled;
+    private TaskCompletionSource? _startSettled;
+    private bool _disposed;
 
     public MainViewModel(AppSettings settings, SettingsStore store, EncoderCatalog catalog, Recorder recorder, Dispatcher dispatcher)
     {
@@ -108,7 +112,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.FilesChanged += Setup.OnFilesChanged;
         Recordings.SetFolder(settings.EffectiveSaveDirectory);
 
-        RecordCommand = new RelayCommand(Record, () => _recorder.State is RecorderState.Idle or RecorderState.Monitoring);
+        RecordCommand = new RelayCommand(Record, () => IsIdle && !IsStarting);
         PauseCommand = new RelayCommand(PauseOrResume, () => _recorder.IsRecording);
         StopCommand = new RelayCommand(() => _ = _recorder.StopAsync(), () => _recorder.IsRecording);
         ResetGainCommand = new RelayCommand(() =>
@@ -121,7 +125,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OpenPrivacySettingsCommand = new RelayCommand(() => Shell.Open(MicrophonePrivacy.SettingsUri));
         OpenSoundSettingsCommand = new RelayCommand(Shell.OpenSoundRecordingSettings);
         ShowStatusFileCommand = new RelayCommand(ShowStatusFile, () => _statusFile is not null);
-        ChangeFolderCommand = new RelayCommand(ChangeFolder, () => !_recorder.IsRecording);
+        ChangeFolderCommand = new RelayCommand(ChangeFolder, () => !_recorder.IsRecording && !IsStarting && !IsCheckingFolder);
         OpenFolderCommand = new RelayCommand(OpenFolder);
 
         _tick = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, (_, _) => Tick(), dispatcher);
@@ -390,7 +394,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         private set => Set(ref _timerText, value);
     }
 
-    public string StateText => _recorder.State switch
+    public string StateText => IsStarting ? "Starting…" : _recorder.State switch
     {
         RecorderState.Recording when _recorder.PausedForInput && _recorder.RetryingInput => "Paused — reconnecting",
         RecorderState.Recording when _recorder.PausedForInput => "Paused — input disconnected",
@@ -425,9 +429,31 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         private set => Set(ref _liveFileText, value);
     }
 
+    /// <summary>
+    /// From Record until the take has started or failed. The file is reserved and the encoder
+    /// started off the UI thread meanwhile: both touch the drive, which on a network share that has
+    /// dropped can take the OS's timeout (tens of seconds) to answer, and the window must stay alive.
+    /// </summary>
+    public bool IsStarting
+    {
+        get => _isStarting;
+        private set
+        {
+            if (!Set(ref _isStarting, value)) return;
+            Raise(nameof(StateText));
+            RelayCommand.Refresh();
+        }
+    }
+
+    /// <summary>Completes once a take that was starting has started or failed; at once when none is.</summary>
+    public Task WhenStartSettled => _startSettled?.Task ?? Task.CompletedTask;
+
+    /// <summary>The window is closing: a take still starting is discarded instead of started.</summary>
+    public void CancelStart() => _startCancelled = true;
+
     private void Record()
     {
-        if (!IsIdle) return;
+        if (!IsIdle || IsStarting) return;
         if (Setup.NameError is { } problem)
         {
             SetStatus(problem, error: true);
@@ -442,25 +468,64 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Begin();
     }
 
-    private void Begin()
+    /// <summary>Starts the take Record asked for; see <see cref="IsStarting"/>.</summary>
+    private async void Begin()
     {
-        var spec = Setup.Spec;
-        var baseName = Setup.NameForTake();
-        var folder = _settings.EffectiveSaveDirectory;
+        _startCancelled = false;
+        _startSettled = new TaskCompletionSource();
+        IsStarting = true;
+        try
+        {
+            await StartTakeAsync(Setup.Spec, Setup.NameForTake(), _settings.EffectiveSaveDirectory);
+        }
+        finally
+        {
+            IsStarting = false;
+            _startSettled.TrySetResult();
+        }
+    }
+
+    private async Task StartTakeAsync(AudioFormatSpec spec, string baseName, string folder)
+    {
+        // Not "Starting…" behind the dialog that says it didn't; and no dialog at all for a start
+        // the window closing called off.
+        void Fail(string title, string message)
+        {
+            IsStarting = false;
+            if (!_startCancelled && !_disposed) _view?.ShowError(title, message);
+        }
+
         string path;
         try
         {
-            path = FileNaming.ReserveUniqueFile(folder, baseName, spec.Format.Extension());
+            path = await Task.Run(() => FileNaming.ReserveUniqueFile(folder, baseName, spec.Format.Extension()));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            _view?.ShowError("Can't save here", $"A recording can't be created in {folder}:\n\n{e.Message}\n\nChoose another folder.");
+            Fail("Can't save here", $"A recording can't be created in {folder}:\n\n{e.Message}\n\nChoose another folder.");
+            return;
+        }
+
+        PreparedTake take;
+        try
+        {
+            take = await Task.Run(() => _recorder.PrepareTake(spec, path));
+        }
+        catch (Exception e)
+        {
+            AppLog.Error($"Starting a recording to {path} failed", e);
+            Fail("Recording failed", e.Message);
+            return;
+        }
+        if (_startCancelled || _disposed)
+        {
+            await Task.Run(take.Dispose); // discards it, reserved file and all
             return;
         }
 
         try
         {
-            _recorder.StartRecording(spec, path);
+            _recorder.StartRecording(take);
         }
         catch (Exception e) when (e is InputUnavailableException or CaptureDeviceLostException)
         {
@@ -472,13 +537,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         catch (MicrophoneAccessDeniedException e)
         {
             CheckPrivacy(denied: true);
-            _view?.ShowError("Microphone blocked", e.Message);
+            Fail("Microphone blocked", e.Message);
             return;
         }
         catch (Exception e)
         {
             AppLog.Error($"Starting a recording to {path} failed", e);
-            _view?.ShowError("Recording failed", e.Message);
+            Fail("Recording failed", e.Message);
             return;
         }
 
@@ -633,15 +698,44 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public RelayCommand OpenFolderCommand { get; }
 
-    private void ChangeFolder()
+    private async void ChangeFolder()
     {
-        if (_view?.PickFolder(_settings.EffectiveSaveDirectory) is { } folder) SetFolder(folder);
+        if (_view?.PickFolder(_settings.EffectiveSaveDirectory) is { } folder) await SetFolderAsync(folder);
     }
 
-    /// <summary>Makes <paramref name="folder"/> the save folder if recordings can be written there.</summary>
-    public bool SetFolder(string folder)
+    /// <summary>While a folder just chosen is being checked (see <see cref="SetFolderAsync"/>).</summary>
+    public bool IsCheckingFolder
     {
-        if (CanWriteTo(folder) is { } problem)
+        get => _isCheckingFolder;
+        private set
+        {
+            if (Set(ref _isCheckingFolder, value)) RelayCommand.Refresh();
+        }
+    }
+
+    private bool _isCheckingFolder;
+
+    /// <summary>
+    /// Makes <paramref name="folder"/> the save folder if recordings can be written there. The check
+    /// (a test write) runs off the UI thread: a network folder that doesn't answer takes the OS's
+    /// timeout to fail, and the window says it is checking meanwhile.
+    /// </summary>
+    /// <returns>Whether the folder was taken.</returns>
+    public async Task<bool> SetFolderAsync(string folder)
+    {
+        IsCheckingFolder = true;
+        SetStatus($"Checking {folder}…");
+        string? problem;
+        try
+        {
+            problem = await CheckFolderAsync(folder);
+        }
+        finally
+        {
+            IsCheckingFolder = false;
+            ClearStatus();
+        }
+        if (problem is not null)
         {
             _view?.ShowError("Can't save there", $"Recordings can't be saved in {folder}:\n\n{problem}");
             return false;
@@ -655,6 +749,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         RelayCommand.Refresh();
         return true;
     }
+
+    /// <summary><see cref="CanWriteTo"/>, off the UI thread.</summary>
+    public static Task<string?> CheckFolderAsync(string folder) => Task.Run(() => CanWriteTo(folder));
 
     /// <summary>Why files can't be created in <paramref name="folder"/>, or null when they can (checked by creating one).</summary>
     public static string? CanWriteTo(string folder)
@@ -672,17 +769,23 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void OpenFolder()
+    /// <summary>Opens the save folder in Explorer, creating it first; off the UI thread, since both wait on the drive.</summary>
+    private async void OpenFolder()
     {
         var folder = _settings.EffectiveSaveDirectory;
-        try
+        var problem = await Task.Run(() =>
         {
-            Directory.CreateDirectory(folder);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
-        Shell.Open(folder);
+            try
+            {
+                Directory.CreateDirectory(folder);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Opening it says what is wrong, if anything.
+            }
+            return Shell.TryOpen(folder);
+        });
+        if (problem is not null) _view?.ShowError("Can't open the folder", $"Windows couldn't open {folder}:\n\n{problem}");
     }
 
     // --- settings -------------------------------------------------------------------------------
@@ -765,14 +868,15 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     /// <summary>
     /// "Show in folder" on the status line. Whether the file is still there is checked on the
-    /// click, not in the command's CanExecute: WPF re-evaluates that on every input event, and a
-    /// file check there would freeze the window while the folder is on a share that has dropped.
+    /// click, off the UI thread, not in the command's CanExecute: WPF re-evaluates that on every
+    /// input event, and either way a check waits on the drive, which on a share that has dropped
+    /// takes the OS's timeout.
     /// </summary>
-    private void ShowStatusFile()
+    private async void ShowStatusFile()
     {
         if (_statusFile is not { } file) return;
-        if (File.Exists(file)) Shell.Reveal(file);
-        else SetStatus($"{Path.GetFileName(file)} is no longer there: it was moved, renamed or deleted.");
+        if (await Task.Run(() => File.Exists(file))) Shell.Reveal(file);
+        else if (_statusFile == file) SetStatus($"{Path.GetFileName(file)} is no longer there: it was moved, renamed or deleted.");
     }
 
     public string VersionText => "v" + (typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "?");
@@ -820,6 +924,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _tick.Stop();
         _saveSoon.Stop();
         Save();
