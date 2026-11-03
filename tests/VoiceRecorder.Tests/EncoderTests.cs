@@ -383,6 +383,61 @@ public class RecordingInfoTests
         Assert.InRange(Files.RecordingInfo.Duration(path)!.Value.TotalSeconds, 1.95, 2.15);
     }
 
+    /// <summary>How long a file plays, found by decoding all of it.</summary>
+    private static double Decoded(NAudio.Wave.WaveStream reader)
+    {
+        var buffer = new byte[65536];
+        long bytes = 0;
+        int n;
+        while ((n = reader.Read(buffer, 0, buffer.Length)) > 0) bytes += n;
+        return (double)bytes / reader.WaveFormat.AverageBytesPerSecond;
+    }
+
+    /// <summary>
+    /// A WMA whose take was cut off keeps the header written at the start, which gives no length,
+    /// and Media Foundation calls it 0 long; its packets say how long it plays.
+    /// </summary>
+    [Theory]
+    [InlineData(44100, 2, 128)]
+    [InlineData(16000, 1, 16)]
+    public void A_wma_cut_off_mid_take_is_measured_from_its_packets(int rate, int channels, int kbps)
+    {
+        using var dir = new TestAudio.TempDir();
+        var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, rate, channels, kbps));
+        var path = Write(dir, spec, 6.0, finish: false);
+        double plays;
+        using (var reader = new NAudio.Wave.MediaFoundationReader(path))
+        {
+            Assert.Equal(TimeSpan.Zero, reader.TotalTime); // what the list showed: 0:00
+            plays = Decoded(reader);
+        }
+        Assert.InRange(plays, 1, 5.9); // cut off: the writer still held the rest
+
+        Assert.Equal(plays, Files.RecordingInfo.Duration(path)!.Value.TotalSeconds, 0.01);
+
+        // The player knows the length too, and seeks in it; closing it lets go of the file.
+        using (var source = Playback.PlaybackSource.Open(path))
+        {
+            Assert.Equal(plays, source.TotalTime.TotalSeconds, 0.01);
+            source.CurrentTime = TimeSpan.FromSeconds(1);
+            Assert.Equal(plays - 1, Decoded(source), 0.05);
+        }
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        Assert.Equal(0, new MediaFoundationReader(path).Length); // the file itself is as it was
+    }
+
+    /// <summary>A crash can leave zeros where the last packets should be: the length comes from the last packet that reads.</summary>
+    [Fact]
+    public void A_wma_ending_in_zeros_is_measured_to_its_last_real_packet()
+    {
+        using var dir = new TestAudio.TempDir();
+        var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, 16000, 1, 16));
+        var path = Write(dir, spec, 6.0, finish: false);
+        var length = Files.RecordingInfo.Duration(path)!.Value;
+        using (var f = new FileStream(path, FileMode.Append)) f.Write(new byte[4096]);
+        Assert.Equal(length, Files.RecordingInfo.Duration(path));
+    }
+
     [Fact]
     public void Garbage_is_unknown_rather_than_an_error()
     {

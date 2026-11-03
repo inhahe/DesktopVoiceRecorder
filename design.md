@@ -458,6 +458,16 @@ it runs at, so here it is read, not guessed.
   so does a take whose writes started failing (the encoder then throws, and the recorder keeps it).
   Media Foundation reports such a file as 0 long, so `Mp4Fragments` reads its length from the
   fragments' sample durations (the list's length, and the player's via `PlaybackSource`).
+- **WMA keeps its whole packets.** Media Foundation's WMA writer writes fixed-size ASF packets as
+  it goes, holding back a few seconds (a 6 s take released unfinished left 2.5 to 3.8 s), and
+  rewrites the header only when it finishes. A cut-off one keeps the placeholder header: no length,
+  no packet count, the broadcast flag set; Media Foundation plays it as 0 long and can't seek in
+  it. `AsfPackets` reads where its audio ends from the last packet that parses (looking back past
+  zeros a crash may leave): that packet's latest payload presentation time plus its duration, less
+  the preroll, which matched a full decode within 2 ms at every rate tried. The list shows that, and
+  the player reads the file through `OpenRepaired`, a read-only view whose first bytes are the
+  header with the length, packet count and sizes filled in and the file marked seekable, so Media
+  Foundation plays and seeks it as a finished file. The file itself isn't changed.
 - **A finished M4A is made plain again** (`Mp4Remux`, from `Finish`): a source reader hands the
   encoded samples, undecoded, to a second sink writer making a plain MP4 beside it (`.m4a.remux`),
   which replaces the take only once it is finished and as long both as the samples copied and as
@@ -482,7 +492,8 @@ it runs at, so here it is read, not guessed.
 recorded changes every second, so the watcher ignores changes to it and its size is updated from the
 recorder's own tick instead of by re-listing the folder each second. Lengths are read in the
 background (`RecordingInfo`: WAV and Ogg Opus parsed directly, everything else through Media
-Foundation) and cached by path, size and time; any file can sit in the folder, so reading one never
+Foundation, and an M4A or WMA it calls 0 long, one cut off mid-take, measured from its data with
+`FromData`) and cached by path, size and time; any file can sit in the folder, so reading one never
 throws (it reads as unknown), and the last Ogg page is only trusted when its CRC checks out. The file
 being recorded shows "Recording…" and isn't probed.
 
@@ -512,7 +523,10 @@ default device when it changes (which is why the output is activated asynchronou
   is searched past for the next page (accepted only as a whole page with a good CRC, since "OggS"
   can occur in the audio), and a file cut off mid-page ends at its last whole page. The decoder is
   Concentus's managed one, as the encoder's. A WAV of anything but integer PCM or float (µ-law,
-  ADPCM) goes to Media Foundation, as does anything else.
+  ADPCM) goes to Media Foundation, as does anything else. A file Media Foundation calls 0 long is
+  one cut off mid-take: an M4A gets the length its fragments give, and a WMA is read through
+  `AsfPackets.OpenRepaired` (see *A take keeps what it captured*), the wrapper closing the view
+  with the reader, which doesn't.
 - **No waiting on the UI thread.** Opening reads the file (index included), so it runs on the pool;
   closing waits for the output thread, which may be stuck on a dropped share, so it runs there too.
   A seek isn't done in place: `PlaybackFeed` hands it to the output thread's next read, so the
@@ -581,7 +595,7 @@ once the window has a handle and again after Settings.
 | Tests | Cover |
 |---|---|
 | `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
-| `RecordingInfoTests` | Reading lengths, including an unfinished WAV. |
+| `RecordingInfoTests` | Reading lengths, including an unfinished WAV, and a WMA cut off mid-take (measured from its packets against a full decode, played and seeked through the corrected header, the file let go and left unchanged; zeros after its last packet ignored). |
 | `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open, opens past the limit and the device leaving the list each ending the retrying), a failing spectrum not ending the take, disposing mid-monitoring and mid-take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |

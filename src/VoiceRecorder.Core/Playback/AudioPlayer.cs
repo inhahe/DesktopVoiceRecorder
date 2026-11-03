@@ -131,25 +131,40 @@ public static class PlaybackSource
         if (ext is ".opus" or ".ogg" && OggOpusReader.TryOpen(path) is { } opus) return opus;
         if (ext == ".wav" && WavReader.TryOpen(path) is { } wav) return wav;
         var reader = new MediaFoundationReader(path);
+        if (reader.Length > 0) return reader;
+        // Cut off mid-recording: it plays, but Media Foundation can't say how long it is, nor seek
+        // in a WMA, whose header still says it is a live broadcast. That one it reads through a
+        // corrected header; an .m4a seeks as it is and only needs its length.
+        Stream? repaired = null;
         try
         {
-            // An .m4a cut off mid-recording plays, but Media Foundation can't say how long it is.
-            if (reader.Length == 0 && ext is ".m4a" or ".mp4" && Files.Mp4Fragments.Duration(path) is { } length)
-                return new KnownLength(reader, length);
-            return reader;
+            if (ext == ".wma" && (repaired = Files.AsfPackets.OpenRepaired(path)) is not null)
+            {
+                var whole = new StreamMediaFoundationReader(repaired, originName: path);
+                reader.Dispose();
+                return new Amended(whole, owned: repaired);
+            }
+            return Files.RecordingInfo.FromData(path) is { } length ? new Amended(reader, length) : reader;
         }
         catch
         {
-            reader.Dispose(); // the fragments couldn't be read: the reader mustn't keep the file open
+            // The data couldn't be read: nothing may keep the file open.
+            repaired?.Dispose();
+            reader.Dispose();
             throw;
         }
     }
 
-    /// <summary>A reader with the length it couldn't find itself; the rest is the reader's.</summary>
-    private sealed class KnownLength(WaveStream inner, TimeSpan length) : WaveStream
+    /// <summary>
+    /// A reader with what it can't do itself; the rest is the reader's. <paramref name="length"/> is
+    /// the one it couldn't find (null: its own), and <paramref name="owned"/> the stream under a
+    /// reader that doesn't close it, closed with it.
+    /// </summary>
+    private sealed class Amended(WaveStream inner, TimeSpan? length = null, IDisposable? owned = null) : WaveStream
     {
-        private readonly long _length = (long)(length.TotalSeconds * inner.WaveFormat.AverageBytesPerSecond)
-            / inner.WaveFormat.BlockAlign * inner.WaveFormat.BlockAlign;
+        private readonly long _length = length is { } known
+            ? (long)(known.TotalSeconds * inner.WaveFormat.AverageBytesPerSecond) / inner.WaveFormat.BlockAlign * inner.WaveFormat.BlockAlign
+            : inner.Length;
 
         public override WaveFormat WaveFormat => inner.WaveFormat;
 
@@ -167,7 +182,11 @@ public static class PlaybackSource
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) inner.Dispose();
+            if (disposing)
+            {
+                inner.Dispose();
+                owned?.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

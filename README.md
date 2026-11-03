@@ -84,7 +84,9 @@ for a desktop rather than a phone.
   and an Opus recording writes a page every second, each flushed all the way to disk, so a recording
   cut off by a crash or a power cut still opens, missing at most the last second. An M4A recording
   is written in fragments while it records (and made an ordinary M4A when it ends), so one cut off
-  by a crash still plays, missing at most the last two or three seconds. WAV files past 4 GB become
+  by a crash still plays, missing at most the last two or three seconds. A WMA recording cut off by
+  a crash plays up to its last whole packet, a few seconds short of the end; the app shows its
+  length and seeks in it, though other players may show it as 0:00. WAV files past 4 GB become
   RF64 automatically.
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
   kept up to date as files appear. Right-click to open one in another app, show it in Explorer,

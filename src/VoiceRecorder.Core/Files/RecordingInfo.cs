@@ -12,8 +12,8 @@ public static class RecordingInfo
     /// <summary>
     /// The length of the audio in <paramref name="path"/>, or null when it can't be told. WAV
     /// (including RF64, and a header whose sizes were never filled in) and Ogg Opus are read
-    /// directly; anything else is asked of Media Foundation, and an MP4 it gives no length (one
-    /// recorded in fragments and cut off before its end) is measured from its fragments.
+    /// directly; anything else is asked of Media Foundation, and an MP4 or WMA it gives no length
+    /// (one cut off mid-recording) is measured from its data (<see cref="FromData"/>).
     /// </summary>
     public static TimeSpan? Duration(string path)
     {
@@ -24,8 +24,7 @@ public static class RecordingInfo
             {
                 ".wav" => WavDuration(path),
                 ".opus" or ".ogg" => OggOpusDuration(path) ?? MediaFoundationDuration(path),
-                ".m4a" or ".mp4" => MediaFoundationDuration(path) is { } d && d > TimeSpan.Zero ? d : Mp4Fragments.Duration(path),
-                _ => MediaFoundationDuration(path),
+                _ => MediaFoundationDuration(path) is var d && d > TimeSpan.Zero ? d : FromData(path) ?? d,
             };
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -86,9 +85,21 @@ public static class RecordingInfo
         return Encoders.OggPageWriter.Crc(page) == crc;
     }
 
-    private static TimeSpan? MediaFoundationDuration(string path)
+    private static TimeSpan MediaFoundationDuration(string path)
     {
         using var reader = new NAudio.Wave.MediaFoundationReader(path);
         return reader.TotalTime;
     }
+
+    /// <summary>
+    /// The length of a recording cut off mid-take, whose header was never told it, measured from
+    /// the data on disk: an MP4's fragments, a WMA's packets. Null for other types, or when the
+    /// data doesn't say. For the files Media Foundation reports as 0 long.
+    /// </summary>
+    internal static TimeSpan? FromData(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".m4a" or ".mp4" => Mp4Fragments.Duration(path),
+        ".wma" => AsfPackets.Duration(path),
+        _ => null,
+    };
 }
