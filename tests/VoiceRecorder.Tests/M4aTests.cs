@@ -121,6 +121,29 @@ public class M4aTests
         Assert.InRange(player.CurrentTime.TotalSeconds, 3.0, 3.2);
     }
 
+    /// <summary>
+    /// A take cut off inside its first fragment's audio has no whole fragment to measure: its length
+    /// is unknown ("?" in the list), not the 0 Media Foundation reports for it.
+    /// </summary>
+    [Fact]
+    public void A_take_cut_off_inside_its_first_fragment_has_no_known_length()
+    {
+        using var dir = new TestAudio.TempDir();
+        var (_, crashed) = Encode(dir, TestAudio.Sine(Rate * 6, 1, Rate, 440), copyAfter: 5);
+        var data = File.ReadAllBytes(crashed!);
+        var end = 0;
+        foreach (var box in TopLevelBoxes(crashed!))
+        {
+            end += (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(end));
+            if (box == "moof") break;
+        }
+        var cut = dir.File("cut-in-first-fragment.m4a");
+        File.WriteAllBytes(cut, data[..(end + 8 + 100)]); // the first mdat's header and 100 bytes of it
+
+        using (var reader = new MediaFoundationReader(cut)) Assert.Equal(0, reader.Length);
+        Assert.Null(RecordingInfo.Duration(cut));
+    }
+
     /// <summary>A take whose encoder never finished (the app's unhandled-error path): a fragmented file that plays.</summary>
     [Fact]
     public void A_take_never_finished_is_left_playable()

@@ -648,6 +648,7 @@ public class SpectrumAnalyzerTests
     public void Level_meter_reports_the_loudest_sample_since_last_taken()
     {
         var m = new LevelMeter();
+        Assert.Empty(m.TakePeaks()); // no channels until audio says how many
         m.Add([0.1f, -0.7f, 0.2f, 0.3f], 2);
         m.Add([0.5f, 0f], 2);
         Assert.Equal([0.5f, 0.7f], m.TakePeaks());

@@ -10,6 +10,11 @@ namespace VoiceRecorder.Playback;
 /// so blocks wait in a queue until then and are analysed when the window reads the meters, on its
 /// thread, which keeps the bars with what is heard rather than ahead of it.
 /// </summary>
+/// <remarks>
+/// What has been handed to the device is heard whatever the feed does next: a seek changes only
+/// what is read after it, so the queue is kept, and a pause stops the device with its buffer
+/// still full, so the queue waits with it (<see cref="Hold"/>, <see cref="Resume"/>).
+/// </remarks>
 public sealed class PlaybackMeters : IMeterSource
 {
     /// <summary>Blocks kept at most: a window that stops reading (minimised) mustn't let the queue grow.</summary>
@@ -25,19 +30,15 @@ public sealed class PlaybackMeters : IMeterSource
     private readonly LevelMeter _meter = new();
     private readonly Queue<Block> _queue = new();
 
-    /// <summary>Guards <see cref="_queue"/>; held only to move a block in or out.</summary>
-    private readonly Lock _queueLock = new();
-
-    /// <summary>
-    /// Held while blocks are analysed and while the meters are cleared, so a block taken off the
-    /// queue before a seek can't be analysed after the seek's clear.
-    /// </summary>
-    private readonly Lock _analyseLock = new();
+    /// <summary>Guards <see cref="_queue"/> and <see cref="_heldAt"/>; the output thread adds while the window reads.</summary>
+    private readonly Lock _lock = new();
 
     private readonly Func<long> _now;
     private long _delayTicks;
+    private long _heldAt = -1; // when the device was paused, while it is; -1 when it plays
+    private bool _spectrumFailed;
 
-    private readonly record struct Block(long Due, float[] Samples, int Length, int SampleRate, int Channels);
+    private record struct Block(long Due, float[] Samples, int Length, int SampleRate, int Channels);
 
     /// <param name="now">The clock, in <see cref="Stopwatch"/> ticks; a test's own, to step time by hand.</param>
     public PlaybackMeters(Func<long>? now = null) => _now = now ?? Stopwatch.GetTimestamp;
@@ -58,50 +59,80 @@ public sealed class PlaybackMeters : IMeterSource
         var copy = ArrayPool<float>.Shared.Rent(interleaved.Length);
         interleaved.CopyTo(copy);
         var due = _now() + Interlocked.Read(ref _delayTicks);
-        lock (_queueLock)
+        lock (_lock)
         {
             _queue.Enqueue(new Block(due, copy, interleaved.Length, sampleRate, channels));
             while (_queue.Count > MaxQueued) ArrayPool<float>.Shared.Return(_queue.Dequeue().Samples);
         }
     }
 
-    /// <summary>A seek or a pause: what is queued won't be heard (or not now), and the bars start afresh. Any thread.</summary>
-    internal void Clear()
+    /// <summary>The device is paused: what it holds (the queue) is heard only once it plays again.</summary>
+    internal void Hold()
     {
-        lock (_analyseLock)
+        lock (_lock)
         {
-            lock (_queueLock)
-            {
-                while (_queue.Count > 0) ArrayPool<float>.Shared.Return(_queue.Dequeue().Samples);
-            }
-            _analyzer.Reset();
-            _meter.Reset();
+            if (_heldAt < 0) _heldAt = _now();
         }
     }
 
-    /// <summary>Analyses the blocks that are being heard by now, dropping those heard too long ago.</summary>
+    /// <summary>The device plays again: what was queued is heard as long after now as it was due after the pause.</summary>
+    internal void Resume()
+    {
+        lock (_lock)
+        {
+            if (_heldAt < 0) return;
+            var paused = _now() - _heldAt;
+            _heldAt = -1;
+            for (var i = _queue.Count; i > 0; i--)
+            {
+                var block = _queue.Dequeue();
+                _queue.Enqueue(block with { Due = block.Due + paused });
+            }
+        }
+    }
+
+    /// <summary>Analyses the blocks that are being heard by now, dropping those heard too long ago. The window's thread.</summary>
     private void Release()
     {
         var now = _now();
         var stale = now - Ticks(Stale);
-        lock (_analyseLock)
+        while (true)
         {
-            while (true)
+            Block block;
+            lock (_lock)
             {
-                Block block;
-                lock (_queueLock)
-                {
-                    if (_queue.Count == 0 || _queue.Peek().Due > now) return;
-                    block = _queue.Dequeue();
-                }
-                if (block.Due >= stale)
-                {
-                    var samples = block.Samples.AsSpan(0, block.Length);
-                    _analyzer.Push(samples, block.Channels, block.SampleRate);
-                    _meter.Add(samples, block.Channels);
-                }
+                if (_heldAt >= 0 || _queue.Count == 0 || _queue.Peek().Due > now) return;
+                block = _queue.Dequeue();
+            }
+            try
+            {
+                if (block.Due < stale) continue;
+                var samples = block.Samples.AsSpan(0, block.Length);
+                _meter.Add(samples, block.Channels);
+                Analyse(samples, block);
+            }
+            finally
+            {
                 ArrayPool<float>.Shared.Return(block.Samples);
             }
+        }
+    }
+
+    /// <summary>
+    /// Feeds the spectrum, which is only a display: a file it can't analyse (a rate too low for its
+    /// bands) leaves the bars empty and is logged once, rather than throwing on every frame.
+    /// </summary>
+    private void Analyse(ReadOnlySpan<float> samples, Block block)
+    {
+        if (_spectrumFailed) return;
+        try
+        {
+            _analyzer.Push(samples, block.Channels, block.SampleRate);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _spectrumFailed = true;
+            AppLog.Error($"The spectrum can't show this recording ({block.SampleRate} Hz, {block.Channels} ch); the level meter carries on", e);
         }
     }
 

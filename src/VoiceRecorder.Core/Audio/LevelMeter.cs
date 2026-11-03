@@ -11,7 +11,9 @@ namespace VoiceRecorder.Audio;
 public sealed class LevelMeter
 {
     private readonly object _lock = new();
-    private float[] _peaks = new float[2];
+    // No channels until the first buffer says how many: until then a view shows the count it was
+    // given, rather than two bars that become one when a mono stream starts.
+    private float[] _peaks = [];
 
     /// <summary>Folds in the peaks of one buffer of interleaved samples.</summary>
     public void Add(ReadOnlySpan<float> interleaved, int channels)

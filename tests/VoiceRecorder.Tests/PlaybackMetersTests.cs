@@ -16,7 +16,10 @@ public class PlaybackMetersTests
 
     private void At(double seconds) => _now = (long)(seconds * Stopwatch.Frequency);
 
-    private static float[] Loud(int frames) => TestAudio.Sine(frames, 1, Rate, 1000, 0.5f);
+    private static float[] Loud(int frames, int rate = Rate) => TestAudio.Sine(frames, 1, rate, rate / 10.0, 0.5f);
+
+    /// <summary>The loudest channel since the last read; 0 before any audio (the meter has no channels yet).</summary>
+    private float Peak() => _meters.TakePeaks().DefaultIfEmpty(0).Max();
 
     /// <summary>A block handed to the device is shown once the device plays it, a buffer's length later.</summary>
     [Fact]
@@ -25,11 +28,11 @@ public class PlaybackMetersTests
         _meters.Add(Loud(4800), Rate, 1);
 
         At(0.05);
-        Assert.Equal(0, _meters.TakePeaks()[0]);
+        Assert.Equal(0, Peak());
         Assert.All(_meters.TakeSpectrumBands(), b => Assert.Equal(0, b));
 
         At(0.1);
-        Assert.InRange(_meters.TakePeaks()[0], 0.45f, 0.5f);
+        Assert.InRange(Peak(), 0.45f, 0.5f);
         Assert.Contains(_meters.TakeSpectrumBands(), b => b > 0.5f);
     }
 
@@ -39,13 +42,13 @@ public class PlaybackMetersTests
     {
         _meters.Add(Loud(4800), Rate, 1);
         At(1);
-        Assert.Equal(0, _meters.TakePeaks()[0]);
+        Assert.Equal(0, Peak());
         Assert.All(_meters.TakeSpectrumBands(), b => Assert.Equal(0, b));
     }
 
-    /// <summary>What the output read before a seek is never heard, so the meters drop it.</summary>
+    /// <summary>What the output had before a seek is in the device's buffer and is heard after it, so it is shown too.</summary>
     [Fact]
-    public void A_seek_drops_what_was_read_before_it()
+    public void A_seek_keeps_what_the_device_already_has()
     {
         var pcm = new float[Rate * 3];
         Loud(Rate).CopyTo(pcm, 0); // a second of tone, then silence
@@ -55,12 +58,37 @@ public class PlaybackMetersTests
         var feed = new PlaybackFeed(stream, _meters);
 
         var buffer = new float[4800];
-        Assert.Equal(4800, feed.Read(buffer)); // the tone, queued
+        Assert.Equal(4800, feed.Read(buffer)); // the tone, handed to the device
         feed.Seek(TimeSpan.FromSeconds(2));
-        Assert.Equal(4800, feed.Read(buffer)); // silence
+        Assert.Equal(4800, feed.Read(buffer)); // silence, after it
 
         At(0.1);
-        Assert.Equal(0, _meters.TakePeaks()[0]);
+        Assert.InRange(Peak(), 0.45f, 0.5f);
+    }
+
+    /// <summary>A pause keeps the device's buffer, which plays on resuming: the meters show it then, not at its old time.</summary>
+    [Fact]
+    public void A_pause_holds_what_is_queued_until_play()
+    {
+        _meters.Add(Loud(4800), Rate, 1); // due at 0.1 s
+        At(0.05);
+        _meters.Hold();
+        At(1);
+        Assert.Equal(0, Peak()); // paused: nothing heard
+        _meters.Resume(); // due 0.05 s from now, as it was at the pause
+        At(1.04);
+        Assert.Equal(0, Peak());
+        At(1.06);
+        Assert.InRange(Peak(), 0.45f, 0.5f);
+    }
+
+    /// <summary>A rate too low for the spectrum's bands leaves the bars empty instead of throwing every frame; the level meter carries on.</summary>
+    [Fact]
+    public void A_recording_the_spectrum_cant_analyse_still_shows_its_level()
+    {
+        _meters.Add(Loud(1000, rate: 1000), 1000, 1);
+        At(0.1);
         Assert.All(_meters.TakeSpectrumBands(), b => Assert.Equal(0, b));
+        Assert.InRange(Peak(), 0.45f, 0.5f);
     }
 }

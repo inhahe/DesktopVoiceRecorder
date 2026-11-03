@@ -24,7 +24,10 @@ public static class RecordingInfo
             {
                 ".wav" => WavDuration(path),
                 ".opus" or ".ogg" => OggOpusDuration(path) ?? MediaFoundationDuration(path),
-                _ => MediaFoundationDuration(path) is var d && d > TimeSpan.Zero ? d : FromData(path) ?? d,
+                // Media Foundation's 0 for these means "doesn't know" (a take cut off mid-way): the
+                // data says, or the length is unknown, never 0.
+                ".m4a" or ".mp4" or ".wma" => MediaFoundationDuration(path) is var d && d > TimeSpan.Zero ? d : FromData(path),
+                _ => MediaFoundationDuration(path),
             };
         }
         catch (Exception e) when (e is not OutOfMemoryException)

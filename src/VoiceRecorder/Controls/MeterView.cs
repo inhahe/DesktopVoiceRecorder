@@ -20,7 +20,7 @@ namespace VoiceRecorder.App.Controls;
 public abstract class MeterView : FrameworkElement
 {
     public static readonly DependencyProperty SourceProperty = DependencyProperty.Register(
-        nameof(Source), typeof(IMeterSource), typeof(MeterView), new PropertyMetadata(null, (d, _) => ((MeterView)d).Restart()));
+        nameof(Source), typeof(IMeterSource), typeof(MeterView), new PropertyMetadata(null, (d, _) => ((MeterView)d).OnSourceChanged()));
 
     public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
         nameof(IsActive), typeof(bool), typeof(MeterView), new PropertyMetadata(false, (d, _) => ((MeterView)d).Wake()));
@@ -69,14 +69,18 @@ public abstract class MeterView : FrameworkElement
     /// </summary>
     protected abstract bool OnFrame(double seconds);
 
-    /// <summary>
-    /// Drops what the meter shows, for a new source (the microphone instead of what plays, or
-    /// back): eased down instead, the old source's bars and peak marks would stand over the new one's.
-    /// </summary>
+    /// <summary>Drops what the meter shows, bars and peak marks, to start afresh on a new source.</summary>
     protected abstract void Clear();
 
-    private void Restart()
+    /// <summary>
+    /// A new source while sound flows (the microphone opened during playback, or closed with a
+    /// recording playing) starts the meter afresh: eased over instead, the old source's bars and
+    /// peak marks would stand over the new one's, a hold mark re-taking the easing bar's level. A
+    /// new source while the meter is idle (playback or capture ended) lets the bars ease down.
+    /// </summary>
+    private void OnSourceChanged()
     {
+        if (!IsActive) return;
         Clear();
         InvalidateVisual();
     }

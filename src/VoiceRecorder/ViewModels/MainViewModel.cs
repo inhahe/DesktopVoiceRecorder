@@ -119,9 +119,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.FilesChanged += Setup.OnFilesChanged;
         Recordings.Player.PropertyChanged += (_, e) =>
         {
-            // A recording starting or stopping to play moves the meters to it, or back.
+            // A recording loaded, playing or paused moves the meters to it, or back. Active first: a
+            // source that changes while the meters are idle lets them ease down (MeterView).
             if (e.PropertyName is nameof(PlayerViewModel.IsPlaying) or nameof(PlayerViewModel.Meters))
-                Raise(nameof(MeterSource), nameof(MetersActive), nameof(MeterSampleRate), nameof(MeterChannels));
+                Raise(nameof(MetersActive), nameof(MeterSource), nameof(MeterSampleRate), nameof(MeterChannels));
         };
         Recordings.SetFolder(settings.EffectiveSaveDirectory);
 
@@ -707,17 +708,20 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>The microphone is open (recording or monitoring): the meters show it, whatever plays.</summary>
     private bool Capturing => _recorder.State is RecorderState.Recording or RecorderState.Monitoring && _recorder.CapturingFrom is not null;
 
-    /// <summary>Nothing is captured and a recording plays: the meters show it.</summary>
-    private bool ShowingPlayback => !Capturing && Recordings.Player is { IsPlaying: true, Meters: not null };
+    /// <summary>
+    /// Nothing is captured and a recording is loaded in the player: the meters are its, playing or
+    /// paused, so a pause or the end lets the bars ease down rather than switching them away.
+    /// </summary>
+    private bool ShowingPlayer => !Capturing && Recordings.Player.Meters is not null;
 
-    /// <summary>What the meters read: the recorder while it captures, otherwise the player while it plays.</summary>
-    public IMeterSource MeterSource => ShowingPlayback ? Recordings.Player.Meters! : _recorder;
+    /// <summary>What the meters read: the recorder while it captures, otherwise the player's recording.</summary>
+    public IMeterSource MeterSource => ShowingPlayer ? Recordings.Player.Meters! : _recorder;
 
-    public bool MetersActive => Capturing || ShowingPlayback;
+    public bool MetersActive => Capturing || ShowingPlayer && Recordings.Player.IsPlaying;
 
-    public int MeterSampleRate => ShowingPlayback ? Recordings.Player.SampleRate : _recorder.CurrentSpec?.SampleRate ?? 48000;
+    public int MeterSampleRate => ShowingPlayer ? Recordings.Player.SampleRate : _recorder.CurrentSpec?.SampleRate ?? 48000;
 
-    public int MeterChannels => ShowingPlayback ? Recordings.Player.Channels : _recorder.CurrentSpec?.Channels ?? Setup.Spec.Channels;
+    public int MeterChannels => ShowingPlayer ? Recordings.Player.Channels : _recorder.CurrentSpec?.Channels ?? Setup.Spec.Channels;
 
     public bool IsClipping
     {

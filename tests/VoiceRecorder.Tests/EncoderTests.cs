@@ -394,6 +394,27 @@ public class RecordingInfoTests
     }
 
     /// <summary>
+    /// A 6 s WMA take cut off mid-way: encoded, then released unfinished once its writer has put a
+    /// second's worth on disk. The writer works from a thread of its own, behind the encoding, and
+    /// under load a release straight after encoding finds nothing written yet (a file Media
+    /// Foundation can't open at all), which no recording would leave.
+    /// </summary>
+    private static string CutOffWma(TestAudio.TempDir dir, AudioFormatSpec spec)
+    {
+        var path = dir.File("cut.wma");
+        var enc = Takes.Create(spec, path);
+        enc.Start();
+        var frames = spec.SampleRate * 6;
+        for (var done = 0; done < frames; done += 4800)
+            enc.Encode(TestAudio.Sine(Math.Min(4800, frames - done), spec.Channels, spec.SampleRate, 440, startFrame: done));
+        var promised = 2048 + spec.BitrateKbps * 1000 / 8; // the header, and a second of audio
+        var deadline = Environment.TickCount64 + 10000;
+        while (new FileInfo(path).Length < promised && Environment.TickCount64 < deadline) Thread.Sleep(20);
+        enc.Dispose();
+        return path;
+    }
+
+    /// <summary>
     /// A WMA whose take was cut off keeps the header written at the start, which gives no length,
     /// and Media Foundation calls it 0 long; its packets say how long it plays.
     /// </summary>
@@ -404,7 +425,7 @@ public class RecordingInfoTests
     {
         using var dir = new TestAudio.TempDir();
         var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, rate, channels, kbps));
-        var path = Write(dir, spec, 6.0, finish: false);
+        var path = CutOffWma(dir, spec);
         double plays;
         using (var reader = new NAudio.Wave.MediaFoundationReader(path))
         {
@@ -423,7 +444,36 @@ public class RecordingInfoTests
             Assert.Equal(plays - 1, Decoded(source), 0.05);
         }
         using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
-        Assert.Equal(0, new MediaFoundationReader(path).Length); // the file itself is as it was
+        using var check = new MediaFoundationReader(path);
+        Assert.Equal(0, check.Length); // the file itself is as it was
+    }
+
+    /// <summary>
+    /// One ASF packet as a writer that splits objects across packets lays it out: one payload, at
+    /// offset 0 of an object <paramref name="objectSize"/> long, presented at 5 s (5000 ms, preroll
+    /// included) and lasting 300 ms.
+    /// </summary>
+    private static byte[] AsfPacket(uint objectSize, int payload = 20)
+    {
+        var p = new List<byte> { 0x82, 0, 0, 0x00, 0x5D }; // error correction (2 bytes); no length fields; field sizes
+        p.AddRange(BitConverter.GetBytes(4700u)); // send time
+        p.AddRange(BitConverter.GetBytes((ushort)300)); // duration
+        p.Add(0x81); // stream 1, a key frame
+        p.Add(7); // object number
+        p.AddRange(BitConverter.GetBytes(0u)); // offset into the object
+        p.Add(8); // replicated data: the object's size and time
+        p.AddRange(BitConverter.GetBytes(objectSize));
+        p.AddRange(BitConverter.GetBytes(5000u));
+        p.AddRange(new byte[payload]);
+        return p.ToArray();
+    }
+
+    /// <summary>An object whose rest was never written (a cut in a file that splits objects) doesn't decode, so it doesn't end the audio.</summary>
+    [Fact]
+    public void An_asf_packet_ends_only_an_object_it_holds_all_of()
+    {
+        Assert.Equal((5300L, 5000L), Files.AsfPackets.EndOf(AsfPacket(objectSize: 20)));
+        Assert.Null(Files.AsfPackets.EndOf(AsfPacket(objectSize: 64)));
     }
 
     /// <summary>A crash can leave zeros where the last packets should be: the length comes from the last packet that reads.</summary>
@@ -432,7 +482,7 @@ public class RecordingInfoTests
     {
         using var dir = new TestAudio.TempDir();
         var spec = EncoderCatalog.Probe().For(AudioFormat.Wma).Resolve(new AudioFormatSpec(AudioFormat.Wma, 16000, 1, 16));
-        var path = Write(dir, spec, 6.0, finish: false);
+        var path = CutOffWma(dir, spec);
         var length = Files.RecordingInfo.Duration(path)!.Value;
         using (var f = new FileStream(path, FileMode.Append)) f.Write(new byte[4096]);
         Assert.Equal(length, Files.RecordingInfo.Duration(path));

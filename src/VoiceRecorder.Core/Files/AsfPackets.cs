@@ -25,6 +25,9 @@ internal static class AsfPackets
     /// <summary>Packets looked back over for one that reads: a crash can leave the last ones zeros.</summary>
     private const int LookBack = 64;
 
+    /// <summary>Larger packets than any writer uses (Media Foundation's are a few KB): a damaged header.</summary>
+    private const uint MaxPacketSize = 1 << 20;
+
     /// <summary>File Properties flags: the file can be seeked in (and isn't a live broadcast).</summary>
     private const uint Seekable = 2;
 
@@ -109,6 +112,8 @@ internal static class AsfPackets
         var declared = BinaryPrimitives.ReadInt64LittleEndian(data[16..]);
         var end = declared > DataObjectHeader ? Math.Min(headerSize + declared, f.Length) : f.Length;
         var whole = (end - prefix.Length) / packetSize;
+        // The size comes from the file: allocate for it only when a packet that size is there.
+        if (whole <= 0 || packetSize > MaxPacketSize) return null;
 
         var packet = new byte[packetSize];
         for (var k = whole - 1; k >= 0 && k >= whole - LookBack; k--)
@@ -149,7 +154,9 @@ internal static class AsfPackets
     /// <summary>
     /// Where the media in one packet ends, in milliseconds, preroll included: presented (the latest
     /// presentation time among its payloads plus the packet's duration) and sent (its send time plus
-    /// its duration). Null for bytes that don't read as a packet (zeros a crash left, say).
+    /// its duration). Null for bytes that don't read as a packet (zeros a crash left, say), and for a
+    /// packet whose last object goes on in the next one: cut off there, that object never decodes.
+    /// (Media Foundation's writer puts each object in a packet of its own, but others split them.)
     /// </summary>
     internal static (long Presented, long Sent)? EndOf(ReadOnlySpan<byte> p)
     {
@@ -188,6 +195,7 @@ internal static class AsfPackets
                 i++;
             }
             long? latest = null;
+            var lastComplete = false;
             for (var k = 0; k < payloads; k++)
             {
                 if ((p[i++] & 0x7F) == 0) return null; // stream 0 doesn't exist
@@ -195,7 +203,12 @@ internal static class AsfPackets
                 var offset = Field(p, ref i, offsetType);
                 var replicated = (int)Field(p, ref i, replicatedType);
                 long time;
-                if (replicated >= 8) time = BinaryPrimitives.ReadUInt32LittleEndian(p[(i + 4)..]); // after the object's size
+                long objectSize = -1; // -1: compressed payloads, whole objects every one
+                if (replicated >= 8)
+                {
+                    objectSize = BinaryPrimitives.ReadUInt32LittleEndian(p[i..]);
+                    time = BinaryPrimitives.ReadUInt32LittleEndian(p[(i + 4)..]);
+                }
                 else if (replicated == 1) time = offset; // compressed payloads: the offset field holds the time
                 else return null;
                 i += replicated;
@@ -203,8 +216,9 @@ internal static class AsfPackets
                 if (length < 0 || i + length > bodyEnd) return null;
                 i += length;
                 latest = Math.Max(latest ?? 0, time);
+                lastComplete = objectSize < 0 || offset + length >= objectSize;
             }
-            return latest is { } t ? (t + duration, sendTime + duration) : null;
+            return latest is { } t && lastComplete ? (t + duration, sendTime + duration) : null;
         }
         catch (Exception e) when (e is ArgumentOutOfRangeException or IndexOutOfRangeException)
         {

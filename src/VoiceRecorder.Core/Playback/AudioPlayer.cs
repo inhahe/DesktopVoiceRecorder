@@ -94,12 +94,17 @@ public sealed class AudioPlayer : IPlayback
 
     public event Action<Exception?>? Stopped;
 
-    public void Play() => _output.Play();
+    public void Play()
+    {
+        // Before the device starts: a block it asks for once started is due from then, not later.
+        _meters.Resume();
+        _output.Play();
+    }
 
     public void Pause()
     {
         _output.Pause();
-        _meters.Clear(); // what was queued for them is heard after the pause, if at all
+        _meters.Hold(); // the device keeps its buffer, and plays it on resuming
     }
 
     public void Seek(TimeSpan position) => _feed.Seek(position);
@@ -134,24 +139,45 @@ public static class PlaybackSource
         if (reader.Length > 0) return reader;
         // Cut off mid-recording: it plays, but Media Foundation can't say how long it is, nor seek
         // in a WMA, whose header still says it is a live broadcast. That one it reads through a
-        // corrected header; an .m4a seeks as it is and only needs its length.
-        Stream? repaired = null;
+        // corrected header; an .m4a seeks as it is and only needs its length. Either way, what
+        // Media Foundation plays as it is stays the floor: if the data can't be read, it plays so.
+        if (ext == ".wma")
+        {
+            if (OpenRepaired(path) is not { } whole) return reader;
+            reader.Dispose();
+            return whole;
+        }
+        TimeSpan? length = null;
         try
         {
-            if (ext == ".wma" && (repaired = Files.AsfPackets.OpenRepaired(path)) is not null)
-            {
-                var whole = new StreamMediaFoundationReader(repaired, originName: path);
-                reader.Dispose();
-                return new Amended(whole, owned: repaired);
-            }
-            return Files.RecordingInfo.FromData(path) is { } length ? new Amended(reader, length) : reader;
+            length = Files.RecordingInfo.FromData(path);
         }
-        catch
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
-            // The data couldn't be read: nothing may keep the file open.
-            repaired?.Dispose();
-            reader.Dispose();
-            throw;
+            AppLog.Error($"Couldn't measure {path}; playing it without its length", e);
+        }
+        return length is { } known ? new Amended(reader, known) : reader;
+    }
+
+    /// <summary>
+    /// A cut-off WMA read through its corrected header (<see cref="Files.AsfPackets.OpenRepaired"/>),
+    /// or null when its packets don't say enough or Media Foundation won't read the view.
+    /// </summary>
+    private static WaveStream? OpenRepaired(string path)
+    {
+        Stream? view = null;
+        try
+        {
+            view = Files.AsfPackets.OpenRepaired(path);
+            if (view is null) return null;
+            // NAudio's stream reader doesn't close the stream it reads: the wrapper does.
+            return new Amended(new StreamMediaFoundationReader(view, originName: path), owned: view);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            view?.Dispose();
+            AppLog.Error($"Couldn't read {path} through a corrected header; playing it as it is, without length or seeking", e);
+            return null;
         }
     }
 
@@ -239,7 +265,7 @@ internal sealed class PlaybackFeed : ISampleProvider
             var block = _stream.WaveFormat.BlockAlign;
             _stream.Position = Math.Min(seek * block, _stream.Length / block * block);
             Interlocked.Exchange(ref _frame, _stream.Position / block);
-            _meters?.Clear();
+            // The meters' queue stays: what was handed to the device before the seek is still heard.
         }
         var read = _samples.Read(buffer);
         Interlocked.Add(ref _frame, read / _channels);
