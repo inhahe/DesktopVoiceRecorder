@@ -316,11 +316,17 @@ public sealed class Recorder : IDisposable
         catch
         {
             // Aborting the encoder deletes its output, which waits on the drive: not on this thread.
-            var discarded = engine;
+            // Unclaimed, the take still has the engine and disposing it does both; claimed, the
+            // engine is the recorder's, and the reservation is removed here.
+            var claimed = engine;
             _discard(() =>
             {
-                discarded?.Dispose();
-                take.Dispose();
+                if (claimed is null)
+                {
+                    take.Dispose();
+                    return;
+                }
+                claimed.Dispose();
                 DeleteIfEmpty(path);
             });
             throw;

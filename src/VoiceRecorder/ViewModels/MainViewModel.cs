@@ -493,18 +493,24 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         _startCancelled = false;
         _startSettled = settled;
         IsStarting = true;
+        var spec = Setup.Spec;
+        var name = Setup.NameForTake();
+        Setup.Freeze(); // what the panel shows is what is being started
+        var started = false;
         try
         {
-            await StartTakeAsync(Setup.Spec, Setup.NameForTake(), _settings.EffectiveSaveDirectory);
+            started = await StartTakeAsync(spec, name, _settings.EffectiveSaveDirectory);
         }
         finally
         {
+            if (!started) Setup.Thaw();
             if (attempt == _startAttempt) IsStarting = false;
             settled.TrySetResult();
         }
     }
 
-    private async Task StartTakeAsync(AudioFormatSpec spec, string baseName, string folder)
+    /// <returns>Whether the take started.</returns>
+    private async Task<bool> StartTakeAsync(AudioFormatSpec spec, string baseName, string folder)
     {
         // Not "Starting…" behind the dialog that says it didn't; and no dialog at all for a start
         // the window closing called off.
@@ -522,12 +528,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Fail("Can't save here", $"A recording can't be created in {folder}:\n\n{e.Message}\n\nChoose another folder.");
-            return;
+            return false;
         }
         if (_startCancelled || _disposed)
         {
             await Task.Run(() => Recorder.DeleteIfEmpty(path)); // the reservation, without an encoder started in it
-            return;
+            return false;
         }
 
         PreparedTake take;
@@ -539,12 +545,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             AppLog.Error($"Starting a recording to {path} failed", e);
             Fail("Recording failed", e.Message);
-            return;
+            return false;
         }
         if (_startCancelled || _disposed)
         {
             await Task.Run(take.Dispose); // discards it, reserved file and all
-            return;
+            return false;
         }
 
         try
@@ -556,19 +562,19 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             // Unplugged between the check and the open. (One lost during the open but still listed
             // doesn't throw: the take starts paused for it and the open is retried.)
             RequireInput(Record);
-            return;
+            return false;
         }
         catch (MicrophoneAccessDeniedException e)
         {
             CheckPrivacy(denied: true);
             Fail("Microphone blocked", e.Message);
-            return;
+            return false;
         }
         catch (Exception e)
         {
             AppLog.Error($"Starting a recording to {path} failed", e);
             Fail("Recording failed", e.Message);
-            return;
+            return false;
         }
 
         // Remember what was typed, not the suffixed result, so the next take starts from the same name.
@@ -579,6 +585,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.SetFolder(folder);
         Recordings.SetRecording(path);
         ClearStatus();
+        return true;
     }
 
     /// <summary>The Record / stop shortcut: records when nothing is being recorded, stops the take when one is.</summary>

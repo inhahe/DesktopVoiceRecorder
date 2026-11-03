@@ -171,6 +171,32 @@ public class SetupViewModelTests : IDisposable
         Assert.Equal(AudioFormat.Wav, setup.Spec.Format); // then follows the new defaults
     }
 
+    /// <summary>
+    /// While a take starts (a dropped share can take tens of seconds), the panel holds what is
+    /// being started; if it doesn't start, the panel is as it was, the typed name included.
+    /// </summary>
+    [Fact]
+    public void While_a_take_starts_the_panel_holds_still_and_a_failed_start_gives_it_back()
+    {
+        var settings = Settings();
+        settings.DefaultFormat = AudioFormat.Opus;
+        var setup = Make(settings);
+        setup.BaseName = "Interview";
+        var starting = setup.Spec;
+        setup.Freeze();
+        Assert.False(setup.IsEditable);
+
+        var before = settings.DefaultSpec(Catalog);
+        settings.DefaultFormat = AudioFormat.Wav;
+        setup.OnSettingsChanged(before);
+        Assert.Equal(starting, setup.Spec); // not what the take, already being started, will be
+
+        setup.Thaw();
+        Assert.True(setup.IsEditable);
+        Assert.Equal("Interview", setup.BaseName);
+        Assert.Equal(AudioFormat.Wav, setup.Spec.Format); // the settings applied meanwhile, now
+    }
+
     [Fact]
     public void A_panel_the_user_changed_keeps_its_choices_when_the_defaults_change()
     {

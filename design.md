@@ -64,8 +64,10 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   command's `CanExecute` touches a drive, since WPF re-evaluates those on every input event. What
   the user starts runs off the UI thread too, each with its own await: Record (see *Recording start
   flow*), choosing a folder (the test write, while the window says it is checking), Open folder,
-  opening, revealing and renaming a recording, and setting up the folder's watcher (one set up for
-  a folder changed again meanwhile is thrown away). Sending recordings to the Recycle Bin runs on
+  opening and renaming a recording, and setting up the folder's watcher (one set up for a folder
+  changed again meanwhile is thrown away; once one is live the folder is listed again, since a
+  file that arrived between the first listing and the watcher is in neither). Show in folder stays
+  on the UI thread: it only starts Explorer with the path, which touches no drive here. Sending recordings to the Recycle Bin runs on
   an STA thread of its own (`StaThread`; the shell's file operation needs one), owned by the
   window for any question Windows asks, with the list disabled meanwhile.
 - **Every encoder call happens on the processing thread.** Start, encode, finish and abort. Media
@@ -89,7 +91,10 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
    input isn't attached, the "Input not connected" banner goes up instead (see *A missing input
    asks*). A refusal is said in the status line and, since Record may have come from a system-wide
    shortcut or the tray, through `Attention` too (a flash, or a notification while hidden).
-2. `Begin` shows "Starting…" (`IsStarting`, Record disabled) and does the parts that wait on the
+2. `Begin` shows "Starting…" (`IsStarting`, Record disabled), freezes the panel (`Setup.Freeze`:
+   nothing in it changes, and settings applied meanwhile wait, so the panel that locks into "This
+   recording" describes what is being recorded; `Thaw` gives it back as it was, typed name
+   included, if the take doesn't start) and does the parts that wait on the
    drive off the UI thread, since a save folder on a share that has dropped takes the OS's timeout
    (tens of seconds) to fail. It reserves the file: `FileNaming.ReserveUniqueFile` *creates* the
    first free `name.ext`, `name_2.ext`, … with `CreateNew`. Creating rather than checking is what
@@ -507,6 +512,8 @@ once the window has a handle and again after Settings.
   whether or not it was shown before. Hiding to the notification area, and notifications in place
   of dialogs while hidden, only happen while the shell has the icon (`IsShown`); otherwise the
   window stays (or comes back) and the dialog is shown.
+- **While a dialog has the window** (Settings, a question), the icon's menu offers only "Show":
+  a take or an exit started from it would act behind a dialog whose answer is still to come.
 - **The menu** is a WPF `ContextMenu` opened at the point the shell gives, converted to device-
   independent units. The shell lets the process it notified take the foreground; the menu's window
   takes it (`SetForegroundWindow`), or the menu wouldn't close when the user clicks elsewhere.

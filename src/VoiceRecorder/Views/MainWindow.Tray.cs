@@ -147,16 +147,19 @@ public partial class MainWindow
     /// <summary>The icon's menu, at <paramref name="screenPoint"/> (pixels): show, record, pause, stop, exit.</summary>
     private void ShowTrayMenu(Point screenPoint)
     {
+        // While a dialog (Settings, a question) has the window, only showing it is offered: the
+        // dialog's answer is still to come, and a take or an exit under it would act behind it.
+        var dialogOpen = !IsWindowEnabled(new WindowInteropHelper(this).Handle);
         var menu = new ContextMenu();
         var show = new MenuItem { Header = "Show Voice Recorder", FontWeight = FontWeights.SemiBold };
         show.Click += (_, _) => ShowFromTray();
         menu.Items.Add(show);
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Record", Command = _vm.RecordCommand });
-        menu.Items.Add(new MenuItem { Header = _vm.PauseText, Command = _vm.PauseCommand });
-        menu.Items.Add(new MenuItem { Header = "Stop and save", Command = _vm.StopCommand });
+        menu.Items.Add(new MenuItem { Header = "Record", Command = _vm.RecordCommand, IsEnabled = !dialogOpen });
+        menu.Items.Add(new MenuItem { Header = _vm.PauseText, Command = _vm.PauseCommand, IsEnabled = !dialogOpen });
+        menu.Items.Add(new MenuItem { Header = "Stop and save", Command = _vm.StopCommand, IsEnabled = !dialogOpen });
         menu.Items.Add(new Separator());
-        var exit = new MenuItem { Header = "Exit" };
+        var exit = new MenuItem { Header = "Exit", IsEnabled = !dialogOpen };
         exit.Click += (_, _) =>
         {
             ShowFromTray(); // closing may ask about a recording in progress, over the window

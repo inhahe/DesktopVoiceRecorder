@@ -26,12 +26,13 @@ public class TrayIconTests
     {
         const int size = 32;
         byte[]? idle = null, recording = null, paused = null;
-        RunSta(() =>
+        StaThread.Run(() =>
         {
             idle = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Idle), size);
             recording = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Recording), size);
             paused = TrayIcon.Render(MainWindow.TrayImage(TaskbarState.Paused), size);
-        });
+            return 0;
+        }).GetAwaiter().GetResult();
 
         // The app's icon: transparent outside its rounded corner, opaque in the middle.
         Assert.Equal(0, Pixel(idle!, size, 0, 0).A);
@@ -53,19 +54,5 @@ public class TrayIconTests
     {
         var i = (y * size + x) * 4;
         return (bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]);
-    }
-
-    private static void RunSta(Action action)
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { action(); }
-            catch (Exception e) { failure = e; }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        if (failure is not null) throw new Xunit.Sdk.XunitException($"On the STA thread: {failure}");
     }
 }

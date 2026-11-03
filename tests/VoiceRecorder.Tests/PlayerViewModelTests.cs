@@ -44,48 +44,11 @@ public class PlayerViewModelTests : IDisposable
     /// <summary>An opener that does its work (blocking, if it blocks) before handing back a finished task, as the real one reads the file.</summary>
     private static Func<string, Task<IPlayback>> Opener(Func<string, IPlayback> open) => path => Task.FromResult(open(path));
 
-    /// <summary>Runs <paramref name="body"/> on an STA thread with a running dispatcher, as the app's UI thread is.</summary>
-    private static void OnUiThread(Func<Dispatcher, Task> body)
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            var dispatcher = Dispatcher.CurrentDispatcher;
-            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
-            dispatcher.BeginInvoke(async () =>
-            {
-                try
-                {
-                    await body(dispatcher);
-                }
-                catch (Exception e)
-                {
-                    failure = e;
-                }
-                finally
-                {
-                    dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
-                }
-            });
-            Dispatcher.Run();
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "the test's UI thread didn't finish");
-        if (failure is not null) ExceptionDispatchInfo.Throw(failure);
-    }
-
-    /// <summary>Lets the dispatcher run what was posted to it (the player's events arrive that way) until <paramref name="done"/>.</summary>
-    private static async Task Until(Func<bool> done)
-    {
-        for (var i = 0; i < 300 && !done(); i++) await Task.Delay(10);
-        Assert.True(done(), "timed out");
-    }
 
     [Fact]
     public void A_recording_is_opened_off_the_ui_thread_and_played()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             var uiThread = Environment.CurrentManagedThreadId;
             var openedOn = 0;
@@ -108,7 +71,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void A_later_choice_wins_over_an_open_still_under_way()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             using var gate = new ManualResetEventSlim();
             var opened = new List<FakePlayback>();
@@ -128,7 +91,7 @@ public class PlayerViewModelTests : IDisposable
             Assert.Equal(_dir.File("quick.wav"), player.Path);
             Assert.True(player.IsPlaying);
             var late = opened.Single(f => f.Path.EndsWith("slow.wav"));
-            await Until(() => late.Disposed);
+            await TestUi.Until(() => late.Disposed);
             Assert.False(late.IsPlaying);
         });
     }
@@ -136,7 +99,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void A_recording_that_wont_open_says_why()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             using var player = new PlayerViewModel(dispatcher, Opener(_ => throw new IOException("The file is damaged.")));
             await player.PlayAsync(_dir.File("bad.m4a"));
@@ -149,7 +112,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void At_the_end_it_stops_and_plays_again_from_the_start()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             FakePlayback? fake = null;
             using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path)));
@@ -157,7 +120,7 @@ public class PlayerViewModelTests : IDisposable
 
             fake!.Pause(); // the output stops itself at the end
             await Task.Run(() => fake.Stop(null)); // raised on the output's thread
-            await Until(() => !player.IsPlaying);
+            await TestUi.Until(() => !player.IsPlaying);
             Assert.Equal(10, player.PositionSeconds);
             Assert.Null(player.Error);
 
@@ -170,18 +133,18 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void An_output_that_fails_lets_go_and_says_so()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             FakePlayback? fake = null;
             using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path)));
             await player.PlayAsync(_dir.File("a.wav"));
 
             await Task.Run(() => fake!.Stop(new IOException("The device was removed.")));
-            await Until(() => player.Error is not null);
+            await TestUi.Until(() => player.Error is not null);
             Assert.Contains("The device was removed.", player.Error);
             Assert.False(player.IsPlaying);
             var failed = fake!;
-            await Until(() => failed.Disposed);
+            await TestUi.Until(() => failed.Disposed);
             Assert.Equal(_dir.File("a.wav"), player.Path); // still named, so the play button opens it again
 
             await player.TogglePlayAsync();
@@ -194,7 +157,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void Dragging_the_position_seeks_once_it_is_let_go()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             FakePlayback? fake = null;
             using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path)));
@@ -215,7 +178,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void Letting_go_waits_for_an_open_still_under_way()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             using var gate = new ManualResetEventSlim();
             FakePlayback? fake = null;
@@ -243,7 +206,7 @@ public class PlayerViewModelTests : IDisposable
     [Fact]
     public void Renaming_the_recording_that_is_playing_keeps_it_playing()
     {
-        OnUiThread(async dispatcher =>
+        TestUi.Run(async dispatcher =>
         {
             var path = _dir.File("Take.wav");
             File.WriteAllBytes(path, [1, 2, 3]);

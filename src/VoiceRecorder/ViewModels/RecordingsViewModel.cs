@@ -117,8 +117,12 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// <summary>The player under the list.</summary>
     public PlayerViewModel Player { get; }
 
-    /// <summary>Plays <paramref name="item"/> in the player; not the take being recorded.</summary>
-    public Task PlayAsync(RecordingItem item) => item.IsRecording ? Task.CompletedTask : Player.PlayAsync(item.Path);
+    /// <summary>Plays <paramref name="item"/> in the player; not the take being recorded, nor one being deleted.</summary>
+    public Task PlayAsync(RecordingItem item) =>
+        item.IsRecording || _deleting.Contains(item.Path) ? Task.CompletedTask : Player.PlayAsync(item.Path);
+
+    /// <summary>Recordings on their way to the Recycle Bin, which the player bar mustn't open again.</summary>
+    private readonly HashSet<string> _deleting = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The play button and Space: plays the selected recording, or pauses or resumes it when it is
@@ -126,7 +130,8 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     /// </summary>
     public Task PlayOrPauseSelectedAsync()
     {
-        if (Selected is { IsRecording: false } item && !string.Equals(item.Path, Player.Path, StringComparison.OrdinalIgnoreCase))
+        if (Selected is { IsRecording: false } item && !_deleting.Contains(item.Path)
+            && !string.Equals(item.Path, Player.Path, StringComparison.OrdinalIgnoreCase))
             return PlayAsync(item);
         return Player.TogglePlayAsync();
     }
@@ -204,6 +209,9 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
             return;
         }
         _watcher = watcher;
+        // The listing ran while the watcher was being set up: a file that arrived in between is
+        // in neither, so list again now that changes are reported.
+        if (watcher is not null) Refresh();
     }
 
     /// <summary>A watcher on <paramref name="folder"/>, raising events; null if it doesn't exist (yet) or can't be watched.</summary>
@@ -388,6 +396,19 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     public async Task<string?> DeleteAsync(IEnumerable<RecordingItem> items, IntPtr owner)
     {
         var paths = items.Select(i => i.Path).ToList();
+        _deleting.UnionWith(paths);
+        try
+        {
+            return await DeleteCoreAsync(paths, owner);
+        }
+        finally
+        {
+            _deleting.ExceptWith(paths);
+        }
+    }
+
+    private async Task<string?> DeleteCoreAsync(List<string> paths, IntPtr owner)
+    {
         foreach (var path in paths) await Player.ReleaseAsync(path); // not to play on from the Recycle Bin
         var problem = await StaThread.Run(() =>
         {

@@ -403,6 +403,35 @@ public sealed class SetupViewModel : ViewModelBase
         RelayCommand.Refresh();
     }
 
+    /// <summary>
+    /// A take is starting (which can take a dropped share's timeout): nothing in the panel changes
+    /// under it, so what it describes once locked is what the take records. Settings applied
+    /// meanwhile wait, as during a take. <see cref="Lock"/> follows if it starts, <see cref="Thaw"/> if not.
+    /// </summary>
+    public void Freeze()
+    {
+        if (IsLocked) return;
+        IsLocked = true;
+        RaiseNameDerived();
+        RaiseAdvice();
+        RelayCommand.Refresh();
+    }
+
+    /// <summary>The take didn't start: the panel is as it was, name and all, with settings changed meanwhile applied.</summary>
+    public void Thaw()
+    {
+        if (!IsLocked || _lockedFileName is not null) return; // locked for a take that did start
+        IsLocked = false;
+        if (_defaultsBeforeLock is { } old)
+        {
+            _defaultsBeforeLock = null;
+            ApplySettings(old);
+        }
+        RaiseNameDerived();
+        RaiseAdvice();
+        RelayCommand.Refresh();
+    }
+
     /// <summary>A take ended: settings changed meanwhile apply, and the next name starts afresh.</summary>
     public void Unlock()
     {

@@ -113,8 +113,9 @@ public class ExclusiveCaptureTests : IDisposable
     public void During_a_take_the_panel_leaves_the_fallback_to_the_window()
     {
         var panel = Panel(CaptureMode.Exclusive, 44100);
-        var raised = new List<string?>();
-        panel.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+        // Its background queries (free space, the name's suffix) raise theirs from pool threads here.
+        var raised = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        panel.PropertyChanged += (_, e) => raised.Enqueue(e.PropertyName);
         panel.Lock("Take.wav");
         Assert.Contains(nameof(SetupViewModel.RateNote), raised);
         Assert.DoesNotContain("will be shared", panel.RateNote ?? "");

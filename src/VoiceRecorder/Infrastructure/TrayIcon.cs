@@ -64,19 +64,30 @@ public sealed partial class TrayIcon : IDisposable
         var old = _icon;
         _icon = CreateIcon(image, IconSize());
         _tip = tip.Length > 127 ? tip[..127] : tip;
-        var data = Data(NifMessage | NifIcon | NifTip | NifShowTip);
         if (!_added)
         {
-            _added = Shell_NotifyIcon(NimAdd, ref data);
-            data.uVersion = NotifyIconVersion4;
-            if (_added) Shell_NotifyIcon(NimSetVersion, ref data);
-            else AppLog.Error("The notification area refused the icon");
+            Add();
         }
         else
         {
+            var data = Data(NifMessage | NifIcon | NifTip | NifShowTip);
             Shell_NotifyIcon(NimModify, ref data);
         }
         if (old != IntPtr.Zero) DestroyIcon(old);
+    }
+
+    /// <summary>Gives the notification area the icon, asking for version 4 behaviour.</summary>
+    private void Add()
+    {
+        var data = Data(NifMessage | NifIcon | NifTip | NifShowTip);
+        _added = Shell_NotifyIcon(NimAdd, ref data);
+        if (!_added)
+        {
+            AppLog.Error("The notification area refused the icon");
+            return;
+        }
+        data.uVersion = NotifyIconVersion4;
+        Shell_NotifyIcon(NimSetVersion, ref data);
     }
 
     /// <summary>Changes only the tooltip.</summary>
@@ -119,11 +130,7 @@ public sealed partial class TrayIcon : IDisposable
         {
             // A taskbar has appeared (Explorer started or restarted): its notification area starts
             // empty, whether or not an earlier one had the icon.
-            _added = false;
-            var data = Data(NifMessage | NifIcon | NifTip | NifShowTip);
-            _added = Shell_NotifyIcon(NimAdd, ref data);
-            data.uVersion = NotifyIconVersion4;
-            if (_added) Shell_NotifyIcon(NimSetVersion, ref data);
+            Add();
         }
         else if (msg == CallbackMessage)
         {

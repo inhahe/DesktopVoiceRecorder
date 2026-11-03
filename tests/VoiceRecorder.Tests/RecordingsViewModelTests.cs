@@ -50,6 +50,22 @@ public class RecordingsViewModelTests : IDisposable
         Assert.Equal("Take.wav", Path.GetFileName(Directory.GetFiles(_dir.Path, "*.wav").Single()));
     }
 
+    /// <summary>The list follows a rename, as the window shows it: run on a UI thread with its dispatcher going.</summary>
+    [Fact]
+    public void The_list_shows_a_renamed_recording_under_its_new_name()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            File.WriteAllBytes(_dir.File("Take.wav"), [1, 2, 3]);
+            using var list = new RecordingsViewModel(dispatcher);
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1);
+
+            Assert.Null(await list.RenameAsync(list.Items[0], "Interview"));
+            await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Name == "Interview.wav");
+        });
+    }
+
     [Fact]
     public async Task Rename_refuses_a_name_windows_wont_take()
     {
