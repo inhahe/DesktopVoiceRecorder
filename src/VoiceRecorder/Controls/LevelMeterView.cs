@@ -59,6 +59,12 @@ public sealed class LevelMeterView : MeterView
         _holdPen = null;
     }
 
+    protected override void Clear()
+    {
+        Array.Fill(_level, FloorDb);
+        Array.Fill(_hold, FloorDb);
+    }
+
     protected override bool OnFrame(double dt)
     {
         var peaks = IsActive && Source is { } s ? s.TakePeaks() : [];

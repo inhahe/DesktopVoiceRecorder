@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
-using VoiceRecorder.Recording;
+using VoiceRecorder.Audio;
 
 namespace VoiceRecorder.App.Controls;
 
@@ -20,7 +20,7 @@ namespace VoiceRecorder.App.Controls;
 public abstract class MeterView : FrameworkElement
 {
     public static readonly DependencyProperty SourceProperty = DependencyProperty.Register(
-        nameof(Source), typeof(Recorder), typeof(MeterView), new PropertyMetadata(null));
+        nameof(Source), typeof(IMeterSource), typeof(MeterView), new PropertyMetadata(null, (d, _) => ((MeterView)d).Restart()));
 
     public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
         nameof(IsActive), typeof(bool), typeof(MeterView), new PropertyMetadata(false, (d, _) => ((MeterView)d).Wake()));
@@ -34,13 +34,14 @@ public abstract class MeterView : FrameworkElement
         Unloaded += (_, _) => Sleep();
     }
 
-    public Recorder? Source
+    /// <summary>What the meter reads: the recorder while it captures, the player while it plays.</summary>
+    public IMeterSource? Source
     {
-        get => (Recorder?)GetValue(SourceProperty);
+        get => (IMeterSource?)GetValue(SourceProperty);
         set => SetValue(SourceProperty, value);
     }
 
-    /// <summary>Capture is running: read the source every frame. When it stops, the meter settles to nothing and stops drawing.</summary>
+    /// <summary>The source has sound coming: read it every frame. When it stops, the meter settles to nothing and stops drawing.</summary>
     public bool IsActive
     {
         get => (bool)GetValue(IsActiveProperty);
@@ -67,6 +68,18 @@ public abstract class MeterView : FrameworkElement
     /// run faster on a 144 Hz display than on a 60 Hz one.
     /// </summary>
     protected abstract bool OnFrame(double seconds);
+
+    /// <summary>
+    /// Drops what the meter shows, for a new source (the microphone instead of what plays, or
+    /// back): eased down instead, the old source's bars and peak marks would stand over the new one's.
+    /// </summary>
+    protected abstract void Clear();
+
+    private void Restart()
+    {
+        Clear();
+        InvalidateVisual();
+    }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {

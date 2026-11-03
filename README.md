@@ -59,7 +59,9 @@ for a desktop rather than a phone.
   **Reset**, to return to 0 dB.
 - **Meters:** a live frequency spectrum and a peak level meter per channel (with peak hold), and a
   **CLIP** light that comes on whenever samples hit full scale, whether gain or the source put them
-  there. If anything clipped, the "Saved" message says so.
+  there. If anything clipped, the "Saved" message says so. While a recording plays they show what
+  is playing, in step with what you hear, unless the microphone is open (recording or Monitor),
+  which they show instead.
 - **Monitor:** opens the microphone for the meters without recording, so you can set the gain
   before you start. Nothing is saved. If the microphone can't be opened, the window says why;
   turning Monitor off and on again retries.

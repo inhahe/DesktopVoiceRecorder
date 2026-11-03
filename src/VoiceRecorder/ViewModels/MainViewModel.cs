@@ -117,6 +117,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         };
         Recordings = new RecordingsViewModel(dispatcher);
         Recordings.FilesChanged += Setup.OnFilesChanged;
+        Recordings.Player.PropertyChanged += (_, e) =>
+        {
+            // A recording starting or stopping to play moves the meters to it, or back.
+            if (e.PropertyName is nameof(PlayerViewModel.IsPlaying) or nameof(PlayerViewModel.Meters))
+                Raise(nameof(MeterSource), nameof(MetersActive), nameof(MeterSampleRate), nameof(MeterChannels));
+        };
         Recordings.SetFolder(settings.EffectiveSaveDirectory);
 
         RecordCommand = new RelayCommand(Record, () => IsIdle && !IsStarting && !IsCheckingFolder);
@@ -698,11 +704,20 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public bool MetersActive => _recorder.State is RecorderState.Recording or RecorderState.Monitoring && _recorder.CapturingFrom is not null;
+    /// <summary>The microphone is open (recording or monitoring): the meters show it, whatever plays.</summary>
+    private bool Capturing => _recorder.State is RecorderState.Recording or RecorderState.Monitoring && _recorder.CapturingFrom is not null;
 
-    public int MeterSampleRate => _recorder.CurrentSpec?.SampleRate ?? 48000;
+    /// <summary>Nothing is captured and a recording plays: the meters show it.</summary>
+    private bool ShowingPlayback => !Capturing && Recordings.Player is { IsPlaying: true, Meters: not null };
 
-    public int MeterChannels => _recorder.CurrentSpec?.Channels ?? Setup.Spec.Channels;
+    /// <summary>What the meters read: the recorder while it captures, otherwise the player while it plays.</summary>
+    public IMeterSource MeterSource => ShowingPlayback ? Recordings.Player.Meters! : _recorder;
+
+    public bool MetersActive => Capturing || ShowingPlayback;
+
+    public int MeterSampleRate => ShowingPlayback ? Recordings.Player.SampleRate : _recorder.CurrentSpec?.SampleRate ?? 48000;
+
+    public int MeterChannels => ShowingPlayback ? Recordings.Player.Channels : _recorder.CurrentSpec?.Channels ?? Setup.Spec.Channels;
 
     public bool IsClipping
     {
@@ -944,7 +959,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         if (_recorder.State is RecorderState.Recording or RecorderState.Monitoring or RecorderState.Saving) _tick.Start();
         if (_recorder.CurrentFile is null) LiveFileText = null;
         Raise(nameof(IsRecording), nameof(IsIdle), nameof(IsPaused), nameof(IsCapturing), nameof(PauseText), nameof(StateText), nameof(TaskbarState),
-            nameof(WindowTitle), nameof(IsMonitoring), nameof(MetersActive), nameof(MeterSampleRate), nameof(MeterChannels),
+            nameof(WindowTitle), nameof(IsMonitoring), nameof(MetersActive), nameof(MeterSource), nameof(MeterSampleRate), nameof(MeterChannels),
             nameof(CapturingFromText), nameof(ProcessingNote));
         Setup.OnInputsChanged(); // its rate notes follow how the take is captured (a reopen may change it)
         SyncPrompt();

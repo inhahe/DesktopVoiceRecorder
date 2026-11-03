@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using VoiceRecorder.App.Infrastructure;
+using VoiceRecorder.Audio;
 using VoiceRecorder.Files;
 using VoiceRecorder.Playback;
 
@@ -93,6 +94,15 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
 
     public string DurationText => StorageInfo.FormatClock(TimeSpan.FromSeconds(_duration));
 
+    /// <summary>The meters' view of the recording loaded, or null.</summary>
+    public IMeterSource? Meters => _playback?.Meters;
+
+    /// <summary>The loaded recording's rate, for the spectrum's scale.</summary>
+    public int SampleRate => _playback?.SampleRate ?? 48000;
+
+    /// <summary>The loaded recording's channels, for the level meter.</summary>
+    public int Channels => _playback?.Channels ?? 1;
+
     /// <summary>Why the last recording couldn't be played, or null.</summary>
     public string? Error
     {
@@ -154,6 +164,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         _playback = playback;
         playback.Stopped += e => _dispatcher.BeginInvoke(() => OnStopped(playback, e));
         DurationSeconds = playback.Duration.TotalSeconds;
+        Raise(nameof(Meters), nameof(SampleRate), nameof(Channels));
         RelayCommand.Refresh();
         Play();
     }
@@ -240,6 +251,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         {
             _playback = null;
             Track(Task.Run(old.Dispose)); // waits for the output thread, which may be stuck on the drive
+            Raise(nameof(Meters), nameof(SampleRate), nameof(Channels));
             RelayCommand.Refresh();
         }
         return generation;

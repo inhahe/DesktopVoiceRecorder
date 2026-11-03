@@ -14,7 +14,7 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   │                     │   │                    └─> IAudioBackend (WasapiBackend) ──> ICaptureStream (one per open)
   │                     │   ├─> SetupViewModel      (the next-recording panel)
   │                     │   └─> RecordingsViewModel (the recordings list, FileSystemWatcher)
-  ├─ SpectrumView / LevelMeterView  (pull from Recorder every frame)
+  ├─ SpectrumView / LevelMeterView  (pull from an IMeterSource every frame: the Recorder, or the player's PlaybackMeters)
   ├─ TrayIcon, GlobalHotkeys  (MainWindow.Tray.cs: the notification area and system-wide shortcuts)
   │  RecordingsViewModel ──owns──> PlayerViewModel ──> AudioPlayer (WasapiPlayer + PlaybackFeed + reader)
   ├─ SettingsWindow ──> SettingsViewModel (working copy, applied on OK)
@@ -42,7 +42,7 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 | `capture-processing` (one per engine, MTA) | Starts the encoder; gain, clip count, meters, encode; ends the take | Volatile counters; failures posted to the UI |
 | `finish-take` (per stop) | Waits for the engine to drain and finalise | Posts the `StopReport` to the UI |
 | Thread pool | Device enumeration and probes, notification callbacks, recording lengths, free-space queries, folder listings, opening and closing a recording for the player | `InputsChanged`, posted to the UI; awaited results |
-| Player output (NAudio's, while playing) | Reads and decodes the recording, applies a seek handed over by the UI, feeds WASAPI | `Stopped`, posted to the UI |
+| Player output (NAudio's, while playing) | Reads and decodes the recording, applies a seek handed over by the UI, feeds WASAPI and queues each block for the playback meters | `Stopped`, posted to the UI |
 
 - **The Recorder is single-threaded by contract.** Every public member runs on the UI thread, and
   everything from elsewhere arrives through the `post` delegate (`Dispatcher.BeginInvoke`) before it
@@ -386,8 +386,8 @@ it runs at, so here it is read, not guessed.
   leaves them to the monitoring. And since one engine's end and the next one's audio can still
   meet, `Push` and `Reset` hold a lock of their own (uncontended nearly always: nanoseconds a
   buffer), so the analyzer's arrays are never written by two threads at once.
-- Both meter controls pull from the recorder on `CompositionTarget.Rendering`, and only while there
-  is something to draw: when capture stops they ease to zero and unhook. Since they draw every
+- Both meter controls pull from their source on `CompositionTarget.Rendering`, and only while there
+  is something to draw: when capture or playback stops they ease to zero and unhook. Since they draw every
   frame, nothing that doesn't change is rebuilt per frame: the theme brushes are resource references
   on private dependency properties (so a theme change reaches them without a lookup per frame), and
   the labels and pens are cached until a brush or the DPI changes. The spectrum's gradient copies
@@ -397,6 +397,20 @@ it runs at, so here it is read, not guessed.
   not by frames, so they look the same on a 60 Hz and a 144 Hz display.
 - **The spectrum can't end a take.** It is only a display: should the analyzer throw, the engine
   logs it and carries on without it, rather than letting it fail the take as a write error.
+- **The meters show playback too.** The controls read an `IMeterSource`; `MainViewModel.MeterSource`
+  is the recorder while the microphone is open (recording or monitoring), otherwise the player's
+  `PlaybackMeters` while it plays, so checking a level is never hidden by a recording playing.
+  `PlaybackFeed` hands it every block it gives the output; the device plays a block a buffer later
+  (the output's latency), so blocks wait in a queue until then and are analysed, by an analyzer and
+  level meter of its own, when the window reads it: the bars move with what is heard, not 100 ms
+  ahead. A seek and a pause clear the queue and the meters (what was queued won't be heard), under a
+  lock the reads also hold, so a block taken off the queue before a seek can't be analysed after
+  its clear. Blocks heard more than 0.25 s before a read are dropped unanalysed: the meters were
+  showing the microphone meanwhile, and old sound would flash up. The queue holds 256 blocks at
+  most, for a window that stops reading. A new source starts the controls afresh (`MeterView.Clear`):
+  eased down instead, the bars and peak marks of what was playing would stand over the
+  microphone's (a hold mark re-takes the easing bar's level), and rises are instant, so the new
+  source shows at once.
 
 ## A take keeps what it captured
 

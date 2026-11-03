@@ -195,15 +195,15 @@
                         <TextBlock Text="{Binding ProcessingNote}" Style="{StaticResource Note}" Margin="0,2,0,0"
                                    Visibility="{Binding ProcessingNote, Converter={StaticResource Present}}" />
 
-                        <c:SpectrumView Height="124" Margin="0,12,0,0" Source="{Binding Recorder}" IsActive="{Binding MetersActive}"
+                        <c:SpectrumView Height="124" Margin="0,12,0,0" Source="{Binding MeterSource}" IsActive="{Binding MetersActive}"
                                         SampleRate="{Binding MeterSampleRate}"
-                                        IdleText="Meters show while recording. Press Monitor to check your level first." />
+                                        IdleText="Meters show while recording or playing. Press Monitor to check your level first." />
                         <Grid Margin="0,10,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <c:LevelMeterView Height="34" Source="{Binding Recorder}" IsActive="{Binding MetersActive}"
+                            <c:LevelMeterView Height="34" Source="{Binding MeterSource}" IsActive="{Binding MetersActive}"
                                               Channels="{Binding MeterChannels}" />
                             <Border Grid.Column="1" Margin="10,0,0,14" CornerRadius="4" Padding="8,2" VerticalAlignment="Center"
                                     ToolTip="Lights while samples are hitting full scale. Lower the gain (or the source) if it stays lit.">

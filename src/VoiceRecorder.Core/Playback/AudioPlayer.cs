@@ -1,4 +1,5 @@
 using NAudio.Wave;
+using VoiceRecorder.Audio;
 
 namespace VoiceRecorder.Playback;
 
@@ -18,6 +19,15 @@ public interface IPlayback : IDisposable
     /// <summary>Moves to <paramref name="position"/>; playing or paused stays as it was. Returns at once.</summary>
     void Seek(TimeSpan position);
 
+    /// <summary>The meters' view of what is playing; null where there is none (a test's fake).</summary>
+    IMeterSource? Meters { get; }
+
+    /// <summary>The rate of what is played, for the spectrum's scale.</summary>
+    int SampleRate { get; }
+
+    /// <summary>The channels of what is played, for the level meter.</summary>
+    int Channels { get; }
+
     /// <summary>
     /// Playback stopped by itself: at the end of the recording (null), or because the output
     /// failed (the device was removed, say). Raised on the output's own thread.
@@ -35,16 +45,18 @@ public sealed class AudioPlayer : IPlayback
 {
     private readonly WaveStream _stream;
     private readonly PlaybackFeed _feed;
+    private readonly PlaybackMeters _meters = new();
     private readonly WasapiPlayer _output;
     private volatile bool _disposing;
 
     private AudioPlayer(WaveStream stream, WasapiPlayer output)
     {
         _stream = stream;
-        _feed = new PlaybackFeed(stream);
+        _feed = new PlaybackFeed(stream, _meters);
         _output = output;
         _output.PlaybackStopped += OnPlaybackStopped;
         _output.Init(_feed.ToWaveProvider());
+        _meters.Latency = TimeSpan.FromMilliseconds(_output.LatencyMilliseconds);
     }
 
     /// <summary>
@@ -74,11 +86,21 @@ public sealed class AudioPlayer : IPlayback
 
     public TimeSpan Position => _feed.Position;
 
+    public IMeterSource? Meters => _meters;
+
+    public int SampleRate => _feed.WaveFormat.SampleRate;
+
+    public int Channels => _feed.WaveFormat.Channels;
+
     public event Action<Exception?>? Stopped;
 
     public void Play() => _output.Play();
 
-    public void Pause() => _output.Pause();
+    public void Pause()
+    {
+        _output.Pause();
+        _meters.Clear(); // what was queued for them is heard after the pause, if at all
+    }
 
     public void Seek(TimeSpan position) => _feed.Seek(position);
 
@@ -160,15 +182,18 @@ internal sealed class PlaybackFeed : ISampleProvider
 {
     private readonly WaveStream _stream;
     private readonly ISampleProvider _samples;
+    private readonly PlaybackMeters? _meters;
     private readonly int _rate;
     private readonly int _channels;
     private long _pendingSeek = -1; // frames; -1 when none
     private long _frame; // frames handed to the output so far
 
-    public PlaybackFeed(WaveStream stream)
+    /// <param name="meters">Given every block handed to the output, for the meters; none in a test that reads the feed directly.</param>
+    public PlaybackFeed(WaveStream stream, PlaybackMeters? meters = null)
     {
         _stream = stream;
         _samples = stream.ToSampleProvider();
+        _meters = meters;
         _rate = stream.WaveFormat.SampleRate;
         _channels = stream.WaveFormat.Channels;
     }
@@ -195,9 +220,11 @@ internal sealed class PlaybackFeed : ISampleProvider
             var block = _stream.WaveFormat.BlockAlign;
             _stream.Position = Math.Min(seek * block, _stream.Length / block * block);
             Interlocked.Exchange(ref _frame, _stream.Position / block);
+            _meters?.Clear();
         }
         var read = _samples.Read(buffer);
         Interlocked.Add(ref _frame, read / _channels);
+        _meters?.Add(buffer[..read], _samples.WaveFormat.SampleRate, _samples.WaveFormat.Channels);
         return read;
     }
 }

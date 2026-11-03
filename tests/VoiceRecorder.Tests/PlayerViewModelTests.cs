@@ -31,6 +31,9 @@ public class PlayerViewModelTests : IDisposable
         public void Play() => IsPlaying = true;
         public void Pause() => IsPlaying = false;
         public void Seek(TimeSpan position) => Position = position;
+        public VoiceRecorder.Audio.IMeterSource? Meters { get; init; }
+        public int SampleRate => 48000;
+        public int Channels => 1;
         public event Action<Exception?>? Stopped;
         public void Stop(Exception? error) => Stopped?.Invoke(error);
 

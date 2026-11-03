@@ -72,6 +72,8 @@ public sealed class SpectrumView : MeterView
         _idle = null;
     }
 
+    protected override void Clear() => Array.Clear(_display);
+
     protected override bool OnFrame(double seconds)
     {
         var targets = IsActive && Source is { } s ? s.TakeSpectrumBands() : [];

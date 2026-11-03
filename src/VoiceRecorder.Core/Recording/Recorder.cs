@@ -46,7 +46,7 @@ public sealed record StopReport(string? File, string? Error, long ClippedSamples
 /// asks, never falls back. <see cref="SyncInput"/> applies them after every device change and every
 /// selection change.</para>
 /// </remarks>
-public sealed class Recorder : IDisposable
+public sealed class Recorder : IMeterSource, IDisposable
 {
     /// <summary>How long the CLIP light stays on after the last clipped sample.</summary>
     public static readonly TimeSpan ClipHold = TimeSpan.FromMilliseconds(1200);
