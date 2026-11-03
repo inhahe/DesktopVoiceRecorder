@@ -453,12 +453,52 @@
                               MouseDoubleClick="OnRecordingDoubleClick" PreviewKeyDown="OnRecordingsKeyDown"
                               PreviewMouseLeftButtonDown="OnGridMouseDown" PreviewMouseMove="OnGridMouseMove"
                               AutomationProperties.Name="Recordings">
+                        <DataGrid.Resources>
+                            <!-- Every column's text centred in the row, as the Name column's template centres it. -->
+                            <Style x:Key="CellText" TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+                                <Setter Property="VerticalAlignment" Value="Center" />
+                            </Style>
+                        </DataGrid.Resources>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" SortMemberPath="Name" />
-                            <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" Width="90" SortMemberPath="SortDuration" />
-                            <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="90" SortMemberPath="Size" />
-                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="70" SortMemberPath="Type" />
-                            <DataGridTextColumn Header="Recorded" Binding="{Binding ModifiedText}" Width="170" SortMemberPath="Modified" />
+                            <DataGridTemplateColumn Header="Name" Width="*" SortMemberPath="Name" ClipboardContentBinding="{Binding Name}">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <!-- The recording in the player: a speaker while it plays, a pause sign while paused. -->
+                                        <DockPanel VerticalAlignment="Center">
+                                            <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource Icons}" FontSize="12" Margin="0,0,6,0"
+                                                       VerticalAlignment="Center" Visibility="{Binding IsInPlayer, Converter={StaticResource BoolToVis}}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Text" Value="&#xE769;" />
+                                                        <Setter Property="AutomationProperties.Name" Value="Paused in the player" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsPlayingNow}" Value="True">
+                                                                <Setter Property="Text" Value="&#xE767;" />
+                                                                <Setter Property="AutomationProperties.Name" Value="Playing" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsInPlayer}" Value="True">
+                                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Length" Binding="{Binding DurationText}" Width="90" SortMemberPath="SortDuration" ElementStyle="{StaticResource CellText}" />
+                            <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="90" SortMemberPath="Size" ElementStyle="{StaticResource CellText}" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="70" SortMemberPath="Type" ElementStyle="{StaticResource CellText}" />
+                            <DataGridTextColumn Header="Recorded" Binding="{Binding ModifiedText}" Width="170" SortMemberPath="Modified" ElementStyle="{StaticResource CellText}" />
                         </DataGrid.Columns>
                         <DataGrid.ContextMenu>
                             <ContextMenu>

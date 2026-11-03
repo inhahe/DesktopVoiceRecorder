@@ -486,6 +486,10 @@ Foundation) and cached by path, size and time; any file can sit in the folder, s
 throws (it reads as unknown), and the last Ogg page is only trusted when its CRC checks out. The file
 being recorded shows "Recording…" and isn't probed.
 
+The recording in the player is marked in the list (`RecordingItem.IsInPlayer`, `IsPlayingNow`):
+`RecordingsViewModel` re-marks the rows when the player's recording or its playing changes, and
+after every listing, since a file that changed is listed as a new row.
+
 Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`). The app asks first, so
 Windows' own confirmation is off, but not its warning for a file that can't be recycled
 (`FOF_WANTNUKEWARNING`): without it, a file on a network share or a drive with no Recycle Bin would
@@ -584,7 +588,8 @@ once the window has a handle and again after Settings.
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
-| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing. |
+| `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing, the list marking the recording in the player (playing, paused, another chosen, a row listed anew). |
+| `PlaybackMetersTests` | The playback meters on a hand-stepped clock: a block shown once it is heard, not when handed to the output; sound heard long before a read not shown; what was read before a seek dropped. |
 | `ExclusiveCaptureTests` | Integer and float samples read with their sign and their channels mapped, the mode stored by name, which rates are captured as they are, and the panel's notes (native, falling back, and left to the window during a take); with `RecorderTests`, an exclusive open refused recording shared and saying why. |
 | `KeyboardLayoutsTests` | Ctrl+Alt typing a character with AltGr (German, loaded for the test and unloaded after when the machine hasn't it) and the default shortcuts typing nothing; nothing typed without Ctrl and Alt together. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |

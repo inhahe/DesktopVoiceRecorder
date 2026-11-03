@@ -77,6 +77,30 @@ public sealed class RecordingItem : ViewModelBase
 
     /// <summary>Same file, same size and time: its length need not be read again.</summary>
     public bool SameAs(FileInfo f) => f.Length == Size && f.LastWriteTime == Modified;
+
+    private bool _isInPlayer;
+    private bool _isPlayingNow;
+
+    /// <summary>This is the recording loaded in the player (playing or paused).</summary>
+    public bool IsInPlayer
+    {
+        get => _isInPlayer;
+        private set => Set(ref _isInPlayer, value);
+    }
+
+    /// <summary>This is the recording the player is playing now.</summary>
+    public bool IsPlayingNow
+    {
+        get => _isPlayingNow;
+        private set => Set(ref _isPlayingNow, value);
+    }
+
+    /// <summary>Marks the row as the player's (or not), and whether it is playing.</summary>
+    public void MarkPlayer(bool loaded, bool playing)
+    {
+        IsInPlayer = loaded;
+        IsPlayingNow = loaded && playing;
+    }
 }
 
 /// <summary>
@@ -101,6 +125,10 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     {
         _dispatcher = dispatcher;
         Player = new PlayerViewModel(dispatcher, openPlayback);
+        Player.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(PlayerViewModel.Path) or nameof(PlayerViewModel.IsPlaying)) MarkPlayer();
+        };
         View = CollectionViewSource.GetDefaultView(Items);
         View.Filter = o => o is RecordingItem r && (_filter.Length == 0 || r.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase));
         View.SortDescriptions.Add(new SortDescription(nameof(RecordingItem.Modified), ListSortDirection.Descending));
@@ -269,10 +297,6 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
     });
 
     /// <summary>
-    /// Re-lists the folder in the background (see <see cref="BackgroundQuery"/>), then applies the
-    /// result here, keeping items (and their selection) that are unchanged.
-    /// </summary>
-    /// <summary>
     /// Deletes the copies an M4A's rewrite as plain MP4 left when the app was ended mid-copy
     /// (<c>*.m4a.remux</c>, as big as the take and listed nowhere), once nothing has written to them
     /// for ten minutes: a rewrite under way, another instance's say, writes all the time.
@@ -295,6 +319,10 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Re-lists the folder in the background (see <see cref="BackgroundQuery"/>), then applies the
+    /// result here, keeping items (and their selection) that are unchanged.
+    /// </summary>
     public void Refresh()
     {
         var folder = _folder;
@@ -352,9 +380,17 @@ public sealed class RecordingsViewModel : ViewModelBase, IDisposable
                 toProbe.Add(item);
             Items.Add(item);
         }
+        MarkPlayer();
         Raise(nameof(SummaryText));
         FilesChanged?.Invoke();
         if (toProbe.Count > 0) _ = ProbeAsync(toProbe);
+    }
+
+    /// <summary>Marks the player's recording in the list, as rows come and go and the player moves on.</summary>
+    private void MarkPlayer()
+    {
+        foreach (var item in Items)
+            item.MarkPlayer(string.Equals(item.Path, Player.Path, StringComparison.OrdinalIgnoreCase), Player.IsPlaying);
     }
 
     private async Task ProbeAsync(List<RecordingItem> items)

@@ -235,6 +235,41 @@ public class PlayerViewModelTests : IDisposable
         });
     }
 
+    /// <summary>The list marks the recording in the player, playing or paused, and only that one, as rows are listed again.</summary>
+    [Fact]
+    public void The_list_marks_the_recording_in_the_player()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            File.WriteAllBytes(_dir.File("A.wav"), [1, 2, 3]);
+            File.WriteAllBytes(_dir.File("B.wav"), [1, 2, 3]);
+            using var list = new RecordingsViewModel(dispatcher, Opener(p => new FakePlayback(p)));
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 2);
+            RecordingItem Row(string name) => list.Items.Single(i => i.Name == name);
+
+            await list.PlayAsync(Row("A.wav"));
+            Assert.True(Row("A.wav").IsInPlayer);
+            Assert.True(Row("A.wav").IsPlayingNow);
+            Assert.False(Row("B.wav").IsInPlayer);
+
+            list.Player.Pause();
+            Assert.True(Row("A.wav").IsInPlayer);
+            Assert.False(Row("A.wav").IsPlayingNow);
+
+            await list.PlayAsync(Row("B.wav"));
+            Assert.False(Row("A.wav").IsInPlayer);
+            Assert.True(Row("B.wav").IsPlayingNow);
+
+            // A file that changed is listed as a new row, which is marked too.
+            var before = Row("B.wav");
+            File.WriteAllBytes(_dir.File("B.wav"), [1, 2, 3, 4]);
+            list.Refresh();
+            await TestUi.Until(() => Row("B.wav") != before);
+            Assert.True(Row("B.wav").IsPlayingNow);
+        });
+    }
+
     /// <summary>A recording that is playing can be renamed, and plays on under its new name.</summary>
     [Fact]
     public void Renaming_the_recording_that_is_playing_keeps_it_playing()

@@ -90,7 +90,9 @@ for a desktop rather than a phone.
   kept up to date as files appear. Right-click to open one in another app, show it in Explorer,
   copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that can't go to the
   Recycle Bin (on a network share, say) isn't deleted without Windows asking first. Drag
-  recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**.
+  recordings onto another app or folder to copy them there. Filter by name with **Ctrl+F**. The
+  recording in the player is marked: a speaker beside its name while it plays, a pause sign while
+  it is paused.
 - **Player:** double-click a recording, or select it and press **Enter** or **Space**, to hear it
   in the bar under the list: play and pause (**Space**), back to the start, and a position bar to
   click or drag. It plays every format the app records, Opus included, which Windows itself may
