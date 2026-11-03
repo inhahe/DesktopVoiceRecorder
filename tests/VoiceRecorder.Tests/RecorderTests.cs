@@ -163,12 +163,12 @@ public class RecorderTests : IDisposable
     }
 
     /// <summary>A recorder on the fixture's backend, encoders, post queue and free space.</summary>
-    private Recorder NewRecorder(TimeSpan? retryDelay = null) => new(_backend, (spec, path) =>
+    private Recorder NewRecorder(TimeSpan? retryDelay = null, Action<Action>? discard = null) => new(_backend, (spec, path) =>
     {
         var e = new FakeEncoder(spec, path);
         _encoders.Add(e);
         return e;
-    }, a => { lock (_posted) _posted.Enqueue(a); }, _ => _freeBytes, retryDelay);
+    }, a => { lock (_posted) _posted.Enqueue(a); }, _ => _freeBytes, retryDelay, discard ?? (a => a()));
 
     /// <summary>A recorder whose retries of a listed device come quickly.</summary>
     private Recorder QuickRetrying() => NewRecorder(TimeSpan.FromMilliseconds(20));
@@ -590,6 +590,43 @@ public class RecorderTests : IDisposable
         Assert.True(changes > 0);
         Assert.Equal(RecorderState.Idle, _recorder.State);
         Assert.False(_recorder.IsPaused);
+    }
+
+    /// <summary>
+    /// A take prepared while monitoring and then discarded (the window closed while it was
+    /// starting) never had the meters: the monitoring still feeds them, so it mustn't clear them.
+    /// </summary>
+    [Fact]
+    public void Discarding_a_take_prepared_while_monitoring_leaves_the_meters_alone()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        _backend.Live!.Push(TestAudio.Sine(9600, 1, 48000, 1000));
+        Assert.True(SpinWait.SpinUntil(() => _recorder.TakeSpectrumBands().Max() > 0.3f, 5000), "the monitoring lit the meter");
+
+        var take = _recorder.PrepareTake(Spec, _dir.File("discarded.wav"));
+        take.Dispose();
+        Assert.True(_recorder.TakeSpectrumBands().Max() > 0.3f, "the discarded take cleared the meter");
+    }
+
+    /// <summary>A take that can't start is discarded away from the owning thread: aborting it waits on the drive.</summary>
+    [Fact]
+    public void A_take_that_cannot_start_is_discarded_off_the_owning_thread()
+    {
+        var discards = new List<Action>();
+        using var recorder = NewRecorder(discard: discards.Add);
+        recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new MicrophoneAccessDeniedException();
+        var path = _dir.File("denied.wav");
+        File.WriteAllText(path, "");
+        var take = recorder.PrepareTake(Spec, path);
+        Assert.Throws<MicrophoneAccessDeniedException>(() => recorder.StartRecording(take));
+        Assert.True(File.Exists(path)); // handed over, not done here
+        Assert.False(_encoders[^1].Aborted);
+
+        Assert.Single(discards)();
+        Assert.True(_encoders[^1].Aborted);
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

@@ -53,7 +53,7 @@ public sealed class HotkeyBox : TextBox
             return;
         }
         var hotkey = new Hotkey(modifiers, key);
-        if (hotkey.Problem() is { } problem)
+        if ((hotkey.Problem() ?? KeyboardLayouts.Problem(hotkey)) is { } problem)
         {
             Text = problem;
             return;

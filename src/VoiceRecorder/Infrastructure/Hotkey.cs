@@ -60,11 +60,16 @@ public sealed record Hotkey(ModifierKeys Modifiers, Key Key)
         return "Use two of Ctrl, Alt and Shift, or the Windows key: with fewer, the shortcut would take keys other apps need, like Ctrl+C.";
     }
 
-    /// <summary>The key a key event is really about: Alt combinations report Key.System and the key in SystemKey.</summary>
+    /// <summary>
+    /// The key a key event is really about: Alt combinations report Key.System and the key in
+    /// SystemKey, and on layouts where the combination is a dead key (AltGr+2 on Czech, say),
+    /// DeadCharProcessed and the key in DeadCharProcessedKey.
+    /// </summary>
     public static Key RealKey(KeyEventArgs e) => e.Key switch
     {
         Key.System => e.SystemKey,
         Key.ImeProcessed => e.ImeProcessedKey,
+        Key.DeadCharProcessed => e.DeadCharProcessedKey,
         _ => e.Key,
     };
 

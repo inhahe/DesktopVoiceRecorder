@@ -73,6 +73,7 @@ public sealed class Recorder : IDisposable
     private readonly IAudioBackend _backend;
     private readonly EncoderFactory _encoders;
     private readonly Action<Action> _post;
+    private readonly Action<Action> _discard;
     private readonly Func<string, long> _freeBytes;
     private readonly SpectrumAnalyzer _analyzer = new();
     private readonly LevelMeter _meter = new();
@@ -98,12 +99,17 @@ public sealed class Recorder : IDisposable
     /// <param name="post">Runs an action on the owning thread, later. Everything from other threads goes through it.</param>
     /// <param name="freeBytes">Free bytes for a folder; checked every few seconds while recording.</param>
     /// <param name="retryDelay">How long after a failed open of a listed device it is tried again; a second by default.</param>
+    /// <param name="discard">
+    /// Runs the discarding of a take that couldn't start (its encoder aborted, its file removed),
+    /// which waits on the drive: on the thread pool unless a test runs it in place.
+    /// </param>
     public Recorder(IAudioBackend backend, EncoderFactory encoders, Action<Action> post, Func<string, long>? freeBytes = null,
-        TimeSpan? retryDelay = null)
+        TimeSpan? retryDelay = null, Action<Action>? discard = null)
     {
         _backend = backend;
         _encoders = encoders;
         _post = post;
+        _discard = discard ?? (work => Task.Run(work));
         _freeBytes = freeBytes ?? StorageInfo.FreeBytes;
         _retryDelay = retryDelay ?? TimeSpan.FromSeconds(1);
         _backend.InputsChanged += OnBackendInputsChanged;
@@ -263,7 +269,8 @@ public sealed class Recorder : IDisposable
     {
         try
         {
-            return new PreparedTake(spec, path, NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path)));
+            // Unity gain: the gain is the owning thread's, and StartRecording sets it.
+            return new PreparedTake(spec, path, NewEngine(spec.SampleRate, spec.Channels, _encoders(spec, path), 1f));
         }
         catch
         {
@@ -305,9 +312,14 @@ public sealed class Recorder : IDisposable
         }
         catch
         {
-            engine?.Dispose(); // aborts the encoder, which deletes its output
-            take.Dispose();
-            DeleteIfEmpty(path);
+            // Aborting the encoder deletes its output, which waits on the drive: not on this thread.
+            var discarded = engine;
+            _discard(() =>
+            {
+                discarded?.Dispose();
+                take.Dispose();
+                DeleteIfEmpty(path);
+            });
             throw;
         }
         _engine = engine;
@@ -333,7 +345,7 @@ public sealed class Recorder : IDisposable
     /// failed to finalise left before writing anything. Never touches one with data in it.
     /// </summary>
     /// <returns>Whether the file was empty and is gone.</returns>
-    internal static bool DeleteIfEmpty(string path)
+    public static bool DeleteIfEmpty(string path)
     {
         if (StorageInfo.FileLength(path) != 0) return false; // data in it, gone, or unreadable
         try
@@ -513,7 +525,7 @@ public sealed class Recorder : IDisposable
         if (State != RecorderState.Idle) return;
         _monitorRate = sampleRate;
         _monitorChannels = channels;
-        _engine = NewEngine(sampleRate, channels, encoder: null);
+        _engine = NewEngine(sampleRate, channels, encoder: null, Gain.Linear(_gainDb));
         _engine.ResetMeters();
         State = RecorderState.Monitoring;
         InputProblem = null;
@@ -705,14 +717,15 @@ public sealed class Recorder : IDisposable
         _engine?.ResetMeters();
     }
 
-    private CaptureEngine NewEngine(int sampleRate, int channels, IPcmEncoder? encoder)
+    /// <param name="gain">The linear gain to start with.</param>
+    private CaptureEngine NewEngine(int sampleRate, int channels, IPcmEncoder? encoder, float gain)
     {
         CaptureEngine? engine = null;
         engine = new CaptureEngine(sampleRate, channels, encoder, _analyzer, _meter,
             onStreamEnded: (stream, error) => _post(() => OnStreamEnded(engine!, stream, error)),
             onEncoderFailed: error => _post(() => OnEncoderFailed(engine!, error)))
         {
-            Gain = Gain.Linear(_gainDb),
+            Gain = gain,
         };
         return engine;
     }

@@ -16,6 +16,7 @@ public partial class MainWindow : Window, IMainView
 {
     private readonly MainViewModel _vm;
     private bool _closingAfterStop;
+    private bool _closed; // after Closed: nothing may set the icon or the shortcuts up again
     private bool _closeWhenSaved;
     private Point _dragStart;
 
@@ -50,7 +51,11 @@ public partial class MainWindow : Window, IMainView
             Dispatcher.BeginInvoke(Close);
         };
         Loaded += (_, _) => ApplyShellSettings();
-        Closed += (_, _) => DisposeShell();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            DisposeShell();
+        };
     }
 
     private void AddShortcut(Key key, ModifierKeys modifiers, Action action) =>
@@ -60,12 +65,13 @@ public partial class MainWindow : Window, IMainView
 
     public void ShowError(string title, string message)
     {
-        if (!IsVisible)
+        if (!IsVisible && _tray is { IsShown: true })
         {
             // Hidden in the notification area: said from there rather than lost.
-            _tray?.Notify(title, message, warning: true);
+            _tray.Notify(title, message, warning: true);
             return;
         }
+        if (!IsVisible && !_closed) ShowFromTray(); // no icon to say it: the window, then
         MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
@@ -73,11 +79,12 @@ public partial class MainWindow : Window, IMainView
 
     public void Attention(string message)
     {
-        if (!IsVisible && _tray is not null)
+        if (!IsVisible && _tray is { IsShown: true })
         {
             _tray.Notify("Voice Recorder", message, warning: true); // no taskbar button to flash
             return;
         }
+        if (!IsVisible && !_closed) ShowFromTray();
         if (IsActive) return;
         Shell.FlashUntilActive(this);
         SystemSounds.Exclamation.Play();
@@ -132,18 +139,21 @@ public partial class MainWindow : Window, IMainView
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (_vm.IsStarting)
+        if (_vm.IsStarting && !_closeAfterStart)
         {
             // A take still starting is discarded rather than started, once it settles (which can
             // take a dropped share's timeout); then close. Out of sight meanwhile: the user is done.
+            // Asked to close again meanwhile (the tray's Exit), or past the time limit, it closes
+            // anyway: a drive that never answers mustn't keep the app from quitting.
             e.Cancel = true;
+            _closeAfterStart = true;
             _vm.CancelStart();
             SavePlacement();
             Hide();
             _ = CloseWhenStartSettled();
             return;
         }
-        if (_closingAfterStop || !(_vm.IsRecording || _vm.Recorder.State == Recording.RecorderState.Saving))
+        if (_closeAfterStart || _closingAfterStop || !(_vm.IsRecording || _vm.Recorder.State == Recording.RecorderState.Saving))
         {
             SavePlacement();
             base.OnClosing(e);
@@ -155,16 +165,35 @@ public partial class MainWindow : Window, IMainView
             _closeWhenSaved = true; // the Stopped handler closes the window once the file is finished
             return;
         }
-        var answer = MessageBox.Show(this, "A recording is in progress. Stop it, save it, and quit?", "Voice Recorder",
-            MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
-        if (answer != MessageBoxResult.OK) return;
-        _ = StopThenClose();
+        // Asked once closing has been cancelled: while a window is closing it can't be shown again,
+        // which the notification-area icon may need to do meanwhile.
+        if (_askingToClose) return;
+        _askingToClose = true;
+        Dispatcher.BeginInvoke(AskThenStopAndClose);
+    }
+
+    private bool _closeAfterStart;
+    private bool _askingToClose;
+
+    private void AskThenStopAndClose()
+    {
+        MessageBoxResult answer;
+        try
+        {
+            answer = MessageBox.Show(this, "A recording is in progress. Stop it, save it, and quit?", "Voice Recorder",
+                MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+        }
+        finally
+        {
+            _askingToClose = false;
+        }
+        if (answer == MessageBoxResult.OK && _vm.IsRecording) _ = StopThenClose();
     }
 
     private async Task CloseWhenStartSettled()
     {
-        await _vm.WhenStartSettled;
-        Close();
+        await Task.WhenAny(_vm.WhenStartSettled, Task.Delay(TimeSpan.FromSeconds(15)));
+        if (!_closed) Close();
     }
 
     private async Task StopThenClose()
@@ -202,26 +231,24 @@ public partial class MainWindow : Window, IMainView
         var device = InputDevices.Effective(_vm.Recorder.Inputs, _vm.Recorder.Input);
         var settingsVm = new SettingsViewModel(_vm.Settings, _vm.Catalog, device);
         var window = new SettingsWindow(settingsVm, _vm.IsRecording || _vm.IsStarting) { Owner = this };
+        var openedWith = _vm.Settings.EffectiveSaveDirectory;
         // Off while Settings is open: a shortcut pressed there goes into its box, not to the recorder.
         _hotkeys?.UnregisterAll();
-        if (window.ShowDialog() != true)
+        var applied = window.ShowDialog() == true;
+        if (_closed) return; // the app was quit (from the tray) while Settings was open
+        if (!applied)
         {
             ApplyShellSettings();
             return;
         }
-        var oldFolder = _vm.Settings.EffectiveSaveDirectory;
+        // What the dialog showed may be out of date: a folder chosen just before may have passed
+        // its check meanwhile. Only a folder changed in the dialog counts as a change.
+        var current = _vm.Settings.EffectiveSaveDirectory;
         var folder = settingsVm.Folder;
-        if (!string.Equals(folder, oldFolder, StringComparison.OrdinalIgnoreCase))
-        {
-            // The rest of the settings apply now; the folder once the check (off the UI thread) passes.
-            settingsVm.Folder = oldFolder;
-            _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
-            ApplyShellSettings();
-            await _vm.SetFolderAsync(folder);
-            return;
-        }
-        _vm.OnSettingsApplied(settingsVm.Apply(), oldFolder);
+        settingsVm.Folder = current; // the rest apply now; a new folder once its check passes
+        _vm.OnSettingsApplied(settingsVm.Apply(), current);
         ApplyShellSettings();
+        if (!string.Equals(folder, openedWith, StringComparison.OrdinalIgnoreCase)) await _vm.SetFolderAsync(folder);
     }
 
     private void OnExit(object sender, RoutedEventArgs e) => Close();

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
 using System.Windows.Media;
 using VoiceRecorder.App.Infrastructure;
 using VoiceRecorder.App.ViewModels;
@@ -21,6 +22,20 @@ public partial class MainWindow
     /// after Settings. Shortcuts another app already holds are said in the status line.
     /// </summary>
     internal void ApplyShellSettings()
+    {
+        try
+        {
+            ApplyShellSettingsCore();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            // Both are conveniences: the app records without them.
+            AppLog.Error("Setting up the notification-area icon or the shortcuts failed", e);
+            _vm.SetStatus($"The notification-area icon or the system-wide shortcuts couldn't be set up: {e.Message}", error: true);
+        }
+    }
+
+    private void ApplyShellSettingsCore()
     {
         var settings = _vm.Settings;
         if (settings.TrayIcon)
@@ -51,10 +66,18 @@ public partial class MainWindow
         var shortcuts = new List<(Hotkey, Action)>();
         if (Hotkey.TryParse(settings.RecordStopHotkey) is { } recordStop) shortcuts.Add((recordStop, _vm.RecordOrStop));
         if (Hotkey.TryParse(settings.PauseResumeHotkey) is { } pauseResume) shortcuts.Add((pauseResume, _vm.PauseOrResumeIfRecording));
+        // One that types a character on the keyboard in use (AltGr) would take it from every app.
+        var typing = shortcuts.Where(s => KeyboardLayouts.Problem(s.Item1) is not null).ToList();
+        shortcuts.RemoveAll(typing.Contains);
         var refused = _hotkeys.Register(shortcuts);
         AppLog.Info($"Shortcuts: {string.Join(", ", shortcuts.Select(s => s.Item1))}"
-            + (refused.Count > 0 ? $"; refused (taken): {string.Join(", ", refused)}" : ""));
-        if (refused.Count > 0)
+            + (refused.Count > 0 ? $"; refused (taken): {string.Join(", ", refused)}" : "")
+            + (typing.Count > 0 ? $"; not registered (they type on this keyboard): {string.Join(", ", typing.Select(s => s.Item1))}" : ""));
+        if (typing.Count > 0)
+        {
+            _vm.SetStatus($"{KeyboardLayouts.Problem(typing[0].Item1)} It isn't a shortcut here: choose another in Settings.", error: true);
+        }
+        else if (refused.Count > 0)
         {
             var names = string.Join(" and ", refused);
             _vm.SetStatus(refused.Count == 1
@@ -100,6 +123,7 @@ public partial class MainWindow
     /// <summary>Brings the window back from the notification area (or from being minimized) and to the front.</summary>
     internal void ShowFromTray()
     {
+        if (_closed) return;
         Show();
         if (WindowState == WindowState.Minimized) WindowState = _restoreState;
         Activate();
@@ -109,7 +133,9 @@ public partial class MainWindow
     {
         if (WindowState == WindowState.Minimized)
         {
-            if (_tray is not null && _vm.Settings.MinimizeToTray) Hide(); // off the taskbar; the icon brings it back
+            // Off the taskbar, the icon bringing it back: only with an icon the shell shows, and not
+            // while a dialog is up, which would go with it.
+            if (_tray is { IsShown: true } && _vm.Settings.MinimizeToTray && IsWindowEnabled(new WindowInteropHelper(this).Handle)) Hide();
         }
         else
         {
@@ -160,4 +186,9 @@ public partial class MainWindow
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetForegroundWindow(IntPtr hwnd);
+
+    /// <summary>False while a modal dialog (a message box, Settings) has the window disabled.</summary>
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowEnabled(IntPtr hwnd);
 }

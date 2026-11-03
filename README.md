@@ -101,8 +101,9 @@ for a desktop rather than a phone.
 - **System-wide shortcuts** (off until you turn them on in the same section): **Ctrl+Alt+R** records,
   or stops and saves, and **Ctrl+Alt+P** pauses and resumes, whichever app is in front. Click a box
   and press a combination to change one: the Windows key or two of Ctrl, Alt and Shift with any
-  key (or F13–F24 alone, for a foot pedal), so it can't take Ctrl+C or Alt+F4 from other apps. A
-  combination another app already holds is reported in the status line.
+  key (or F13–F24 alone, for a foot pedal), so it can't take Ctrl+C or Alt+F4 from other apps, nor
+  a character your keyboard types with AltGr (Ctrl+Alt+Q is @ on a German keyboard). A combination
+  another app already holds is reported in the status line.
 - **Light and dark:** follows the Windows theme.
 
 ### Keyboard shortcuts

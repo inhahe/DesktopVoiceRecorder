@@ -51,6 +51,12 @@ public sealed partial class TrayIcon : IDisposable
     /// <summary>The window that receives the icon's messages, for a menu that must take the foreground.</summary>
     public IntPtr Handle => _window.Handle;
 
+    /// <summary>
+    /// Whether the notification area has the icon: it refuses it before the taskbar exists (an app
+    /// started with Windows) or while Explorer restarts, and the icon is added once the taskbar appears.
+    /// </summary>
+    public bool IsShown => _added;
+
     /// <summary>Shows the icon, or changes it, with <paramref name="tip"/> as its tooltip.</summary>
     /// <param name="image">Drawn at the notification area's icon size.</param>
     public void Update(ImageSource image, string tip)
@@ -109,9 +115,10 @@ public sealed partial class TrayIcon : IDisposable
 
     private IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == TaskbarCreated && _added)
+        if (msg == TaskbarCreated && _icon != IntPtr.Zero)
         {
-            // Explorer restarted: its notification area starts empty.
+            // A taskbar has appeared (Explorer started or restarted): its notification area starts
+            // empty, whether or not an earlier one had the icon.
             _added = false;
             var data = Data(NifMessage | NifIcon | NifTip | NifShowTip);
             _added = Shell_NotifyIcon(NimAdd, ref data);

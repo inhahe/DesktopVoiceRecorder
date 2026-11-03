@@ -29,7 +29,9 @@ the real settings and log.
 ## Rules that are easy to break
 
 - **The `Recorder` is single-threaded.** Everything from another thread reaches it through its
-  `post` delegate. Don't call into it from capture or processing threads.
+  `post` delegate. Don't call into it from capture or processing threads. The one exception is
+  `PrepareTake`, which builds a take off the UI thread and touches none of the recorder's state;
+  keep it that way (design.md, *Recording start flow*).
 - **Every encoder call happens on the engine's processing thread**, start and finish included.
   Media Foundation's sink writer can't cross apartments; `RecorderApartmentTests` guards this.
 - **A chosen input that is missing pauses and asks; it never falls back** to another device. See

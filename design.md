@@ -83,29 +83,45 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 
 ## Recording start flow
 
-1. **Record** (`MainViewModel.Record`): the name must validate (`FileNaming.Validate`, which also
-   refuses Windows' reserved names and a trailing dot); then the input gate: if the chosen input
-   isn't attached, the "Input not connected" banner goes up instead (see *A missing input asks*).
+1. **Record** (`MainViewModel.Record`): not while a new save folder is being checked (the take
+   would go to the folder being replaced); the name must validate (`FileNaming.Validate`, which
+   also refuses Windows' reserved names and a trailing dot); then the input gate: if the chosen
+   input isn't attached, the "Input not connected" banner goes up instead (see *A missing input
+   asks*). A refusal is said in the status line and, since Record may have come from a system-wide
+   shortcut or the tray, through `Attention` too (a flash, or a notification while hidden).
 2. `Begin` shows "Starting…" (`IsStarting`, Record disabled) and does the parts that wait on the
    drive off the UI thread, since a save folder on a share that has dropped takes the OS's timeout
    (tens of seconds) to fail. It reserves the file: `FileNaming.ReserveUniqueFile` *creates* the
    first free `name.ext`, `name_2.ext`, … with `CreateNew`. Creating rather than checking is what
-   makes "never overwrites" hold against a file appearing between the check and the open.
+   makes "never overwrites" hold against a file appearing between the check and the open. Each
+   start has its own completion and attempt number: one that failed clears "Starting…" before its
+   dialog, so another can begin while it ends, and only the current one's end may clear it.
 3. `Recorder.PrepareTake`, still off the UI thread, builds the engine, which starts the encoder on
-   its own thread, opening the reserved file. It touches none of the recorder's state (the one
-   member that may run elsewhere), and the engine leaves the shared meters alone, since monitoring
-   may still be feeding them.
+   its own thread, opening the reserved file (unless the start was called off meanwhile: then
+   only the reservation is removed). It touches none of the recorder's state (the one member that
+   may run elsewhere; it starts the engine at unity gain, which StartRecording sets), and the
+   engine leaves the shared meters alone, since monitoring may still be feeding them: an engine
+   clears them at its end only if it was handed them (`ResetMeters`).
 4. Back on the UI thread, `Recorder.StartRecording(PreparedTake)` resolves the input again, stops
    monitoring, queues the meters' reset on the new engine and opens the capture stream. Any
    failure, the input having gone meanwhile included, aborts the encoder and removes the
    reservation if it is still empty: the recorder does it itself, so no caller's error path can
-   forget it and leave a zero-byte file in the list. A take that is prepared but never started
-   (the window was closed meanwhile) is disposed, which does the same.
+   forget it and leave a zero-byte file in the list, and hands it to the pool (`discard`), since
+   aborting the encoder waits on the drive. A take that is prepared but never started (the window
+   was closed meanwhile) is disposed, which does the same.
 5. Only once that succeeded is the typed base name remembered (`AppSettings.RememberBaseName`), and
    the panel locks into "This recording".
 
 Closing the window during "Starting…" hides it, calls the start off (a take that gets prepared is
-discarded rather than started, and no error is shown), and closes once it has settled.
+discarded rather than started, and no error is shown), and closes once it has settled, or after
+15 s, or when asked to close again (the tray's Exit): a drive that never answers mustn't keep the
+app from quitting.
+
+The save folder changes only when idle (`SetFolderAsync` refuses during a take: Settings may have
+been opened before a take started from the tray). Each change is numbered, and only the latest
+one's check applies and clears "Checking…", whose status message it removes only if it still shows.
+Settings compares the folder it returns with the one it opened with, so a folder whose check
+passed while Settings was open isn't taken for a change back.
 
 ## The next-recording panel
 
@@ -340,7 +356,11 @@ it runs at, so here it is read, not guessed.
   their rises are one state rather than copies.
 - **The meters are cleared on the processing thread,** in order: `ResetMeters` queues a marker
   behind the audio already captured. Cleared from the UI thread, audio still in the queue would
-  light them again, and the analyzer's arrays would be written by two threads at once.
+  light them again. `ResetMeters` also hands the meters to that engine: only an engine that was
+  handed them clears them at its end, so a take prepared during monitoring and then discarded
+  leaves them to the monitoring. And since one engine's end and the next one's audio can still
+  meet, `Push` and `Reset` hold a lock of their own (uncontended nearly always: nanoseconds a
+  buffer), so the analyzer's arrays are never written by two threads at once.
 - Both meter controls pull from the recorder on `CompositionTarget.Rendering`, and only while there
   is something to draw: when capture stops they ease to zero and unhook. Since they draw every
   frame, nothing that doesn't change is rebuilt per frame: the theme brushes are resource references
@@ -468,11 +488,19 @@ once the window has a handle and again after Settings.
   icon is read as straight alpha, so `Render` converts it; without that every soft edge draws dark.
   The icon is redrawn only when the state changes; the tooltip (the window title, with the timer)
   is updated alone.
+- **Shown, or not.** The shell refuses the icon before the taskbar exists (an app started with
+  Windows) or while Explorer restarts; the icon is added again whenever `TaskbarCreated` arrives,
+  whether or not it was shown before. Hiding to the notification area, and notifications in place
+  of dialogs while hidden, only happen while the shell has the icon (`IsShown`); otherwise the
+  window stays (or comes back) and the dialog is shown.
 - **The menu** is a WPF `ContextMenu` opened at the point the shell gives, converted to device-
   independent units. The shell lets the process it notified take the foreground; the menu's window
   takes it (`SetForegroundWindow`), or the menu wouldn't close when the user clicks elsewhere.
-- **Minimize to the notification area** hides the window when it is minimized (only while the icon
-  exists, so the window can always be brought back); turning the icon off shows a hidden window.
+- **Minimize to the notification area** hides the window when it is minimized (only while the
+  icon is shown, so the window can always be brought back, and not while a dialog has it
+  disabled, which would go with it); turning the icon off shows a hidden window. Closing during
+  a take asks its question after `OnClosing` has returned: a window can't be shown again while it
+  is closing, and the icon may need to show it while the question is up.
   While the window is hidden, errors and the missing-input prompt's attention go to a Windows
   notification from the icon instead of a dialog nobody can see.
 - **`GlobalHotkeys`** registers `RegisterHotKey` shortcuts on a message-only window, with
@@ -484,7 +512,11 @@ once the window has a handle and again after Settings.
   and order). It refuses what would take keys other apps rely on: it needs the Windows key or two
   of Ctrl, Alt and Shift (one being Ctrl or Alt), so neither Ctrl+C nor Alt+F4 can be captured by
   a slip in the shortcut box. F13 to F24 are allowed alone: no ordinary keyboard has them, and foot
-  pedals and macro pads send them.
+  pedals and macro pads send them. On a layout with AltGr, Windows takes Ctrl+Alt for AltGr, so
+  Ctrl+Alt+Q types @ on a German keyboard: `KeyboardLayouts.Typed` asks the layout in use
+  (`ToUnicodeEx`), and a combination that types a character is refused in the shortcut box and not
+  registered (and said) when the shortcuts are applied. Setting them up can't stop the app
+  starting: a failure is logged and said in the status line.
 
 ## Testing
 
@@ -501,6 +533,7 @@ once the window has a handle and again after Settings.
 | `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
 | `PlaybackTests` | The readers: Opus played back to the exact recorded length at several rates, a click heard when it was recorded (the pre-skip dropped), seeks to the sample, packets split across pages, a file cut off mid-page, a page failing its CRC, Vorbis refused; WAV whose sizes were never written or that claims more than is on disk, 24-bit with a seek; M4A through Media Foundation; a seek handed to the output thread. |
 | `PlayerViewModelTests` | The player bar over a fake output, on a UI thread with a running dispatcher: opening off that thread, a later choice winning over a slow open, an open that fails, the end and playing again, a failed output reopened by the play button, dragging the position, letting go waiting for an open under way, renaming the recording that is playing. |
+| `KeyboardLayoutsTests` | Ctrl+Alt typing a character with AltGr (German, loaded for the test and unloaded after when the machine hasn't it) and the default shortcuts typing nothing; nothing typed without Ctrl and Alt together. |
 | `HotkeyTests` | Shortcut text written and read back (key names, aliases, punctuation), combinations refused (one modifier, none, two keys, numbers and lists), the default settings, and the two shortcuts having to differ. |
 | `TrayIconTests` | The icon's pixels: straight alpha, the badge in its corner per state, the rest untouched. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |

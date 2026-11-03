@@ -88,6 +88,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private bool _isStarting;
     private bool _startCancelled;
     private TaskCompletionSource? _startSettled;
+    private int _startAttempt; // which Begin is the current one: an earlier one's end mustn't end it
+    private int _folderRequest; // which SetFolderAsync is the latest: only its check may apply
     private bool _disposed;
 
     public MainViewModel(AppSettings settings, SettingsStore store, EncoderCatalog catalog, Recorder recorder, Dispatcher dispatcher)
@@ -116,7 +118,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         Recordings.FilesChanged += Setup.OnFilesChanged;
         Recordings.SetFolder(settings.EffectiveSaveDirectory);
 
-        RecordCommand = new RelayCommand(Record, () => IsIdle && !IsStarting);
+        RecordCommand = new RelayCommand(Record, () => IsIdle && !IsStarting && !IsCheckingFolder);
         PauseCommand = new RelayCommand(PauseOrResume, () => _recorder.IsRecording);
         StopCommand = new RelayCommand(() => _ = _recorder.StopAsync(), () => _recorder.IsRecording);
         ResetGainCommand = new RelayCommand(() =>
@@ -458,10 +460,19 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     private void Record()
     {
         if (!IsIdle || IsStarting) return;
+        if (IsCheckingFolder)
+        {
+            // The take would go to the folder being replaced.
+            const string wait = "Recording can start once the new save folder has been checked.";
+            SetStatus(wait, error: true);
+            _view?.Attention(wait);
+            return;
+        }
         if (Setup.NameError is { } problem)
         {
             SetStatus(problem, error: true);
             _view?.FocusName();
+            _view?.Attention($"Nothing is being recorded: {problem}"); // Record may have come from a shortcut or the tray
             return;
         }
         if (InputMissing)
@@ -475,8 +486,12 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>Starts the take Record asked for; see <see cref="IsStarting"/>.</summary>
     private async void Begin()
     {
+        // Each start keeps its own completion: one that failed (and cleared IsStarting before its
+        // dialog) may still be ending while the next has begun.
+        var attempt = ++_startAttempt;
+        var settled = new TaskCompletionSource();
         _startCancelled = false;
-        _startSettled = new TaskCompletionSource();
+        _startSettled = settled;
         IsStarting = true;
         try
         {
@@ -484,8 +499,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsStarting = false;
-            _startSettled.TrySetResult();
+            if (attempt == _startAttempt) IsStarting = false;
+            settled.TrySetResult();
         }
     }
 
@@ -507,6 +522,11 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Fail("Can't save here", $"A recording can't be created in {folder}:\n\n{e.Message}\n\nChoose another folder.");
+            return;
+        }
+        if (_startCancelled || _disposed)
+        {
+            await Task.Run(() => Recorder.DeleteIfEmpty(path)); // the reservation, without an encoder started in it
             return;
         }
 
@@ -564,8 +584,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>The Record / stop shortcut: records when nothing is being recorded, stops the take when one is.</summary>
     public void RecordOrStop()
     {
-        var command = _recorder.IsRecording ? StopCommand : RecordCommand;
-        if (command.CanExecute(null)) command.Execute(null);
+        if (_recorder.IsRecording) StopCommand.Execute(null);
+        else Record(); // which says why when it can't, unlike a command that is merely disabled
     }
 
     /// <summary>The Pause / resume shortcut: does nothing when no take is being recorded.</summary>
@@ -740,8 +760,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <returns>Whether the folder was taken.</returns>
     public async Task<bool> SetFolderAsync(string folder)
     {
+        if (_recorder.IsRecording || IsStarting)
+        {
+            // Settings can be open while idle when a take starts from the tray or a shortcut.
+            SetStatus("The save folder can't be changed while recording.", error: true);
+            return false;
+        }
+        var request = ++_folderRequest;
         IsCheckingFolder = true;
-        SetStatus($"Checking {folder}…");
+        var checking = $"Checking {folder}…";
+        SetStatus(checking);
         string? problem;
         try
         {
@@ -749,9 +777,13 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            IsCheckingFolder = false;
-            ClearStatus();
+            if (request == _folderRequest)
+            {
+                IsCheckingFolder = false;
+                if (StatusMessage == checking) ClearStatus(); // not what was said meanwhile
+            }
         }
+        if (request != _folderRequest) return false; // chosen again since: the later choice decides
         if (problem is not null)
         {
             _view?.ShowError("Can't save there", $"Recordings can't be saved in {folder}:\n\n{problem}");

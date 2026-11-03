@@ -46,6 +46,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     private volatile bool _discard;
     private bool _completed;
     private bool _analyzerFailed; // the processing thread's own
+    private volatile bool _ownsMeters; // handed the shared meters (ResetMeters): only then does it clear them at its end
 
     /// <summary>
     /// Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.
@@ -192,6 +193,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
     /// </summary>
     public void ResetMeters()
     {
+        _ownsMeters = true;
         try
         {
             _queue.Add((null, 0));
@@ -240,7 +242,7 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _captureFailure = captureFailure;
         _queue.CompleteAdding();
         _thread.Join();
-        ClearMeters();
+        if (_ownsMeters) ClearMeters();
         return _result;
     }
 
@@ -252,7 +254,9 @@ internal sealed class CaptureEngine : ICaptureSink, IDisposable
         _discard = true;
         _queue.CompleteAdding();
         _thread.Join();
-        ClearMeters();
+        // A take prepared while monitoring and then discarded never had the meters: the
+        // monitoring engine is still feeding them.
+        if (_ownsMeters) ClearMeters();
     }
 
     public void Dispose()

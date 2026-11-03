@@ -101,6 +101,13 @@ public sealed class SpectrumAnalyzer
 
     private readonly Lock _lock = new();
 
+    /// <summary>
+    /// Held by <see cref="Push"/> and <see cref="Reset"/>, which may come from different engines'
+    /// threads when one take hands over to the next. Uncontended, as it nearly always is, it costs
+    /// nanoseconds a buffer.
+    /// </summary>
+    private readonly Lock _pushLock = new();
+
     /// <summary>The bars as of the latest analysis. Guarded by <see cref="_lock"/>.</summary>
     private readonly float[] _smoothed;
 
@@ -172,10 +179,15 @@ public sealed class SpectrumAnalyzer
     /// </summary>
     public void Push(ReadOnlySpan<float> interleaved, int channels, int sampleRate)
     {
+        lock (_pushLock) PushLocked(interleaved, channels, sampleRate);
+    }
+
+    private void PushLocked(ReadOnlySpan<float> interleaved, int channels, int sampleRate)
+    {
         if (_geometry is not { } g || g.SampleRate != sampleRate)
         {
             g = _geometry = new Geometry(sampleRate, _bandCount);
-            Reset();
+            ResetLocked();
         }
         for (var i = 0; i + channels <= interleaved.Length; i += channels)
         {
@@ -261,8 +273,13 @@ public sealed class SpectrumAnalyzer
         }
     }
 
-    /// <summary>Clears the meter, e.g. when capture pauses or stops. From the thread that pushes, or once it has stopped.</summary>
+    /// <summary>Clears the meter, e.g. when capture pauses or stops. Any thread.</summary>
     public void Reset()
+    {
+        lock (_pushLock) ResetLocked();
+    }
+
+    private void ResetLocked()
     {
         // The window starts as silence rather than empty, so the first analysis comes a hop in, on
         // the same grid as the rest: waiting for a full window instead, sound in its first part
