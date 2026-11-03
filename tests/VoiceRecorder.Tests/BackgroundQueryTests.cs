@@ -88,6 +88,36 @@ public class BackgroundQueryTests
         Assert.Equal([1, 2], applied); // the stuck answer, then one more for the polls made meanwhile
     }
 
+    /// <summary>A sink that throws (the log can't be written) doesn't leave the queries stuck.</summary>
+    [Fact]
+    public void A_throwing_error_sink_doesnt_stop_the_queries()
+    {
+        var query = new BackgroundQuery("test", (_, _) => throw new IOException("the log is locked"));
+        var applied = new ConcurrentQueue<int>();
+        var failed = 0;
+        query.Run<int>(1, () =>
+        {
+            Interlocked.Increment(ref failed);
+            throw new IOException("the share is gone");
+        }, applied.Enqueue);
+        WaitUntil(() => Volatile.Read(ref failed) == 1);
+        Thread.Sleep(50);
+        query.Run(2, () => 7, applied.Enqueue);
+        WaitUntil(() => !applied.IsEmpty);
+        Assert.Equal([7], applied);
+    }
+
+    /// <summary>A failure showing the result is the caller's own, not reported as the query's.</summary>
+    [Fact]
+    public void A_failure_applying_the_result_is_told_apart_from_the_querys()
+    {
+        var errors = new ConcurrentQueue<string>();
+        var query = new BackgroundQuery("Listing", (message, e) => errors.Enqueue(message));
+        query.Run<int>(1, () => 1, _ => throw new InvalidOperationException("a bug in the view"));
+        WaitUntil(() => !errors.IsEmpty);
+        Assert.Equal(["Listing: showing the result failed"], errors);
+    }
+
     [Fact]
     public void A_failing_query_is_reported_and_the_next_one_still_runs()
     {

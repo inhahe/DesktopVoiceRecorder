@@ -734,6 +734,49 @@ public class RecorderTests : IDisposable
         Assert.Null(_backend.Live); // and nothing reopened it behind the limit
     }
 
+    /// <summary>A device unplugged while a retry is due is simply missing: no reconnecting, no stale problem.</summary>
+    [Fact]
+    public void A_device_unplugged_while_a_retry_is_due_is_simply_missing()
+    {
+        using var recorder = NewRecorder(TimeSpan.FromSeconds(30)); // the retry never fires here
+        recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured.");
+        var path = _dir.File("unplugged-while-retrying.wav");
+        File.WriteAllText(path, "");
+        recorder.StartRecording(Spec, path);
+        Assert.True(recorder.RetryingInput);
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.False(recorder.RetryingInput);
+        Assert.Null(recorder.InputProblem);
+        Assert.True(recorder.PausedForInput);
+        recorder.StopNow();
+    }
+
+    /// <summary>
+    /// Retries that other opens used up end the retrying, even with a retry still armed: it would
+    /// otherwise try once past the limit.
+    /// </summary>
+    [Fact]
+    public void Opens_past_the_retry_limit_end_the_retrying()
+    {
+        using var recorder = NewRecorder(TimeSpan.FromSeconds(30)); // only list changes retry here
+        recorder.Input = InputSelection.Of(Mic);
+        _backend.FailOpens(new CaptureDeviceLostException("Microphone (USB Audio CODEC) was disconnected or reconfigured."), 100);
+        var path = _dir.File("past-the-limit.wav");
+        File.WriteAllText(path, "");
+        recorder.StartRecording(Spec, path);
+        for (var i = 0; i < 3; i++)
+        {
+            _backend.SetInputs(Mic, Webcam); // each list change tries the listed device again
+            Pump();
+        }
+        Assert.False(recorder.RetryingInput);
+        Assert.True(recorder.PausedForInput);
+        _backend.FailOpens(null, 0);
+        recorder.StopNow();
+    }
+
     /// <summary>The spectrum is only a display: if it fails, the take goes on without it.</summary>
     [Fact]
     public void A_failing_spectrum_doesnt_end_the_take()
@@ -775,6 +818,26 @@ public class RecorderTests : IDisposable
         var report = Stop();
         Assert.Equal(new FileInfo(path).Length, report.Bytes);
         Assert.True(report.Bytes > 0);
+    }
+
+    /// <summary>The app exiting while monitoring, or mid-take, disposes cleanly (and the take is kept).</summary>
+    [Fact]
+    public void Disposing_while_monitoring_or_recording_is_clean()
+    {
+        var monitoring = NewRecorder();
+        monitoring.Input = InputSelection.Of(Mic);
+        monitoring.StartMonitoring(48000, 1);
+        monitoring.Dispose();
+
+        var recording = NewRecorder();
+        recording.Input = InputSelection.Of(Mic);
+        var path = _dir.File("on-exit.wav");
+        File.WriteAllText(path, "");
+        recording.StartRecording(Spec, path);
+        _backend.Live!.Push(480);
+        Pump(() => _encoders.Last().Frames >= 480);
+        recording.Dispose();
+        Assert.True(_encoders.Last().Finished);
     }
 
     /// <summary>The fatal-error fallback stops from a foreign thread: it must not call into the window.</summary>

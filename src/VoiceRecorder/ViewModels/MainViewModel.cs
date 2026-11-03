@@ -392,6 +392,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public string StateText => _recorder.State switch
     {
+        RecorderState.Recording when _recorder.PausedForInput && _recorder.RetryingInput => "Paused — reconnecting",
         RecorderState.Recording when _recorder.PausedForInput => "Paused — input disconnected",
         RecorderState.Recording when _recorder.IsPaused => "Paused",
         RecorderState.Recording => "Recording",
@@ -402,7 +403,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public TaskbarState TaskbarState => _recorder.State switch
     {
-        RecorderState.Recording when _recorder.PausedForInput || _prompt != PromptKind.None => TaskbarState.NeedsAttention,
+        // Reconnecting isn't yet something for the user to act on: paused, not a warning.
+        RecorderState.Recording when _recorder.PausedForInput && !_recorder.RetryingInput || _prompt != PromptKind.None => TaskbarState.NeedsAttention,
         RecorderState.Recording when _recorder.IsPaused => TaskbarState.Paused,
         RecorderState.Recording => TaskbarState.Recording,
         _ => _prompt != PromptKind.None ? TaskbarState.NeedsAttention : TaskbarState.Idle,

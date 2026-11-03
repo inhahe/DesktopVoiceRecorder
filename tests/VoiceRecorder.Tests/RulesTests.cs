@@ -391,6 +391,8 @@ public class SpectrumAnalyzerTests
             var bands = a.TakeBands();
             if (a.Analyses == seen) return;
             seen = a.Analyses;
+            // Skip the first analyses, whose window (silence until then) holds only part of the tone.
+            if (seen <= SpectrumAnalyzer.WindowLengthFor(48000) / (48000 / SpectrumAnalyzer.UpdatesPerSecond) + 1) return;
             if (band < 0) band = Array.IndexOf(bands, bands.Max());
             readings.Add(bands[band]);
         });
@@ -452,6 +454,79 @@ public class SpectrumAnalyzerTests
         Assert.Equal(reference, Shown(4800), 3);
     }
 
+    /// <summary>
+    /// A falling bar shows the latest analysis, however many were made since the last read:
+    /// holding the highest of them would hold it at the oldest, late after every catch-up.
+    /// </summary>
+    [Fact]
+    public void A_falling_bar_shows_the_latest_analysis_however_many_a_read_spans()
+    {
+        // Two long stretches of tone, then two of silence; read after each piece.
+        var pcm = new float[4 * 4800];
+        TestAudio.Sine(2 * 4800, 1, 48000, 1000, 0.8f).CopyTo(pcm, 0);
+        float LastRead(int chunkFrames)
+        {
+            var a = new SpectrumAnalyzer();
+            var last = 0f;
+            PushInChunks(a, pcm, 48000, chunkFrames, after: () => last = a.TakeBands().Max());
+            return last;
+        }
+        var reference = LastRead(48);
+        Assert.InRange(reference, 0.01f, 0.8f); // falling, not gone or still full
+        Assert.Equal(reference, LastRead(4800), 3);
+    }
+
+    /// <summary>Between analyses the bars stay where they are: a read with nothing new isn't empty.</summary>
+    [Fact]
+    public void Between_analyses_the_bars_hold()
+    {
+        var a = new SpectrumAnalyzer();
+        a.Push(TestAudio.Sine(24000, 1, 48000, 1000, 0.8f), 1, 48000);
+        a.TakeBands(); // takes the rises (the tone's onset among them)
+        var latest = a.TakeBands();
+        var before = a.Analyses;
+        a.Push(new float[100], 1, 48000); // far less than a hop
+        Assert.Equal(before, a.Analyses);
+        Assert.True(latest.Max() > 0.5f, $"the tone should show: {latest.Max()}");
+        Assert.Equal(latest, a.TakeBands());
+    }
+
+    /// <summary>
+    /// A rise nobody read for a while (the window was minimised) isn't shown when reading starts
+    /// again: the first read after it would flash a sound long past.
+    /// </summary>
+    [Fact]
+    public void A_rise_nobody_read_is_dropped_once_it_is_old()
+    {
+        var a = new SpectrumAnalyzer();
+        a.Push(TestAudio.Sine(4800, 1, 48000, 1000, 0.8f), 1, 48000);
+        a.Push(new float[48000], 1, 48000); // a second, unread
+        var shown = a.TakeBands().Max();
+        Assert.True(shown < 0.3f, $"a second-old sound still showed at {shown}");
+    }
+
+    /// <summary>
+    /// Sound just after a reset (capture started or resumed) counts as much as sound later: the
+    /// window starts as silence, so the first analyses come on the usual grid instead of waiting
+    /// for a full window that would see the start only near its edge.
+    /// </summary>
+    [Fact]
+    public void A_sound_right_after_a_reset_counts_like_one_later()
+    {
+        float Shown(int at)
+        {
+            var pcm = new float[24000];
+            TestAudio.Sine(240, 1, 48000, 2000, 0.8f).CopyTo(pcm, at);
+            var a = new SpectrumAnalyzer();
+            var highest = 0f;
+            PushInChunks(a, pcm, 48000, 48, after: () => highest = Math.Max(highest, a.TakeBands().Max()));
+            return highest;
+        }
+        var later = Shown(10_000);
+        var early = Shown(100);
+        Assert.True(early > later - 0.1f, $"5 ms of tone 2 ms after the start showed at {early}, a later one at {later}");
+    }
+
     /// <summary>Nor on the sample rate: the analyses come at a fixed rate per second of audio.</summary>
     [Theory]
     [InlineData(8000)]
@@ -463,8 +538,8 @@ public class SpectrumAnalyzerTests
     {
         var a = new SpectrumAnalyzer();
         PushInChunks(a, TestAudio.Sine(rate * 2, 1, rate, 440), rate, 333);
-        // Two seconds, less the time the window takes to fill.
-        var expected = (2.0 - (double)SpectrumAnalyzer.WindowLengthFor(rate) / rate) * SpectrumAnalyzer.UpdatesPerSecond;
+        // From the first hop on: the window starts as silence rather than waiting to fill.
+        var expected = 2.0 * SpectrumAnalyzer.UpdatesPerSecond;
         Assert.InRange(a.Analyses, expected - 2, expected + 2);
     }
 
@@ -489,7 +564,8 @@ public class SpectrumAnalyzerTests
             return -1;
         }
         var reference = MsToHalf(48000);
-        Assert.True(reference > 0, $"the bars should fall: {reference} ms");
+        // A few dozen ms or more; an answer of 1 or 2 would mean the bars read empty between analyses.
+        Assert.True(reference > 40, $"the bars should fall, not vanish: {reference} ms");
         // Within one analysis: where the tone ends against the analyses differs with the rate.
         var tolerance = 1000 / SpectrumAnalyzer.UpdatesPerSecond + 3;
         foreach (var rate in new[] { 8000, 16000, 44100, 96000, 192000 })

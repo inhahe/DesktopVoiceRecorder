@@ -55,7 +55,9 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
   meanwhile, only the latest: a stuck share holds one pool thread, not one per keystroke. Each
   request names its question (the name, the folder, the file); an answer is dropped only if a
   different question was asked meanwhile, so what is shown never answers an old one, while a poll
-  slower than its interval still shows each answer (and runs once more after it). No
+  slower than its interval still shows each answer (and runs once more after it). A query that
+  fails is logged; applying the answer is the window's own code, so a failure there goes to the
+  app's handler for UI errors instead, and neither stops later queries. No
   command's `CanExecute` touches a drive, since WPF re-evaluates those on every input event. What
   is left on the UI thread runs only when the user acts on the folder (see `known-issues.md`).
 - **Every encoder call happens on the processing thread.** Start, encode, finish and abort. Media
@@ -253,9 +255,12 @@ every point where a recording can begin or carry on.
   problem and retries a second later, three times; after that the take stays paused saying the
   device stopped working (not that it was unplugged), and choosing it again retries. At Record
   (just after the device was plugged in, say) the take starts paused for it and is retried the same
-  way. While a try is due (`RetryingInput`) the window says "Reconnecting to …" instead of raising
-  the prompt and its alert, which come only once the tries run out. A successful open cancels any
-  retry still pending, as does the flaky-device limit, so none reopens a device given up on.
+  way. While a try is due (`RetryingInput`) the window says "Reconnecting to …" (and "Paused —
+  reconnecting", with the taskbar's paused badge rather than its warning) instead of raising the
+  prompt and its alert, which come only once the tries run out. A successful open cancels any
+  retry still pending, as do the flaky-device limit and the tries running out by other means, so
+  none reopens a device given up on; and a device that leaves the list cancels it too, since it is
+  then simply missing, with no problem of its own to report.
 
 ### Sample-rate advice
 
@@ -299,11 +304,18 @@ it runs at, so here it is read, not guessed.
   - the window is at least two hops long, so consecutive windows overlap by half or more and every
     sample weighs at least 0.5 in one of them; with less overlap a click between two windows all
     but vanishes;
-  - the view takes the peak of each band since its previous read (`TakeBands`), so a short sound
-    reaches its full height even when several analyses fall between two frames, as when the
-    processing thread catches up after a stall.
+  - the view gets the latest analysis, but no lower than the highest each band rose to since its
+    previous read (`TakeBands`). A rise is what a read that missed analyses would miss (several
+    analysed at once when the processing thread catches up after a stall: a click among the first
+    has decayed by the last); a fall it can't miss, so a falling bar shows where it is now rather
+    than at the oldest of them. A rise unread for half a second is dropped, so a window coming back
+    from minimised doesn't flash a sound long past;
+  - after a reset the window starts as silence and the analyses run on the usual grid from the
+    first hop, so the first moments after Record or Resume count as much as any.
 
-  The rate comes with every `Push`, and a new one starts the meter afresh.
+  The rate comes with every `Push`, and a new one starts the meter afresh. Everything that depends
+  on it is one `Geometry`, built per rate and replaced whole. Bins are compared by power, with one
+  square root per band.
 - **The meters are cleared on the processing thread,** in order: `ResetMeters` queues a marker
   behind the audio already captured. Cleared from the UI thread, audio still in the queue would
   light them again, and the analyzer's arrays would be written by two threads at once.
@@ -326,8 +338,10 @@ it runs at, so here it is read, not guessed.
   error or not: Media Foundation refuses to finalise a file with no samples (which left a broken
   `.m4a`), and an empty WAV is no use either; the status line says nothing was recorded. A failure
   to finalise never deletes a file with anything in it; one that failed before writing anything
-  leaves an empty file, which is removed rather than reported as saved. (The Android app keeps an
-  empty take that ended cleanly.)
+  leaves an empty file, which is removed rather than reported as saved. Whether a file was kept is
+  known from what the take did, not asked of the drive afterwards, which on a share that has just
+  dropped would say no; only its size is read, and left out of the message when it can't be.
+  (The Android app keeps an empty take that ended cleanly.)
 - **What ends a take early:** a capture failure that isn't a lost device, an encoder failure (disk
   full, drive removed), the drive falling below 64 MB free (checked every 2 s, so the file can still
   be finished), Windows ending the session (`OnSessionEnding` → `StopNow`, synchronous), the app
@@ -380,13 +394,13 @@ be destroyed without a word.
 |---|---|
 | `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
 | `RecordingInfoTests` | Reading lengths, including an unfinished WAV. |
-| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open cancelling a pending retry), a failing spectrum not ending the take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
+| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open, opens past the limit and the device leaving the list each ending the retrying), a failing spectrum not ending the take, disposing mid-monitoring and mid-take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
-| `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, and a failing query not stopping the next. |
+| `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
 | `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
-| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held, a short sound at full height and the bars falling alike whatever the buffer size; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
+| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the
 encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be

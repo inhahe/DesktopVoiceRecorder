@@ -36,9 +36,13 @@ for a desktop rather than a phone.
   **Record**, the app says so and asks you to pick one instead of recording from something else;
   plugging it in carries on by itself. If it is unplugged *during* a recording, the recording
   **pauses**, so the file gets a gap rather than a stretch from the wrong mic, and resumes on its own
-  when you plug it back in or choose another; if the device is still attached but failing (another
-  app has taken it over, say), choosing it again in the banner retries. A pause you made yourself is
-  never resumed for you, and **Stay paused** in the banner makes the pause yours.
+  when you plug it back in or choose another. A device that is attached but momentarily won't open
+  (just plugged in, or reconfigured in Sound settings) is retried by itself for a few seconds, the
+  window saying it is reconnecting; this also covers pressing **Record** the moment a mic is
+  plugged in, when the recording starts paused and picks up as soon as the mic answers. If it keeps
+  failing (another app has taken it over, say), the banner says so, and choosing it again there
+  retries. A pause you made yourself is never resumed for you, and **Stay paused** in the banner
+  makes the pause yours.
   If the window isn't in front, its taskbar button flashes and Windows plays its alert sound.
   **Automatic** is the exception: it follows Windows' default device, as its name says.
 - **Sample-rate advice:** the panel compares your rate with the rate Windows runs the input at. A
@@ -57,7 +61,8 @@ for a desktop rather than a phone.
   **CLIP** light that comes on whenever samples hit full scale, whether gain or the source put them
   there. If anything clipped, the "Saved" message says so.
 - **Monitor:** opens the microphone for the meters without recording, so you can set the gain
-  before you start. Nothing is saved.
+  before you start. Nothing is saved. If the microphone can't be opened, the window says why;
+  turning Monitor off and on again retries.
 - **Microphone processing:** **Settings → Microphone processing** chooses **Standard** (what the
   driver normally does), **Voice processing** (echo cancellation, noise suppression and level
   control, where your driver or Windows provides them) or **Raw** (bypassing Windows' and the

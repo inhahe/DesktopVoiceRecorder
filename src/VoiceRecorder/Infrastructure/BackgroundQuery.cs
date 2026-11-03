@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace VoiceRecorder.App.Infrastructure;
 
 /// <summary>
@@ -15,6 +17,9 @@ namespace VoiceRecorder.App.Infrastructure;
 /// the answer in hand is applied, and the repeat runs after it, in case something changed since
 /// the query started. So a poll slower than its interval (free space on a dead share) still shows
 /// each answer, and a folder whose contents keep changing still gets listed.</para>
+/// <para>A query that fails is reported to the error sink. Applying is the window's own code, so
+/// a failure there is rethrown on the calling thread, to the app's handler for UI errors, rather
+/// than reported as the query's.</para>
 /// </remarks>
 /// <param name="what">What the query does, for the log when it fails.</param>
 /// <param name="onError">Where failures go; the app's log by default.</param>
@@ -44,7 +49,7 @@ public sealed class BackgroundQuery(string what, Action<string, Exception>? onEr
         _ = Drain();
     }
 
-    /// <summary>Runs requests until none is waiting. Failures are reported; the next request still runs.</summary>
+    /// <summary>Runs requests until none is waiting; nothing that fails along the way stops it.</summary>
     private async Task Drain()
     {
         while (true)
@@ -61,17 +66,45 @@ public sealed class BackgroundQuery(string what, Action<string, Exception>? onEr
                 (key, run) = next;
                 _next = null;
             }
+            Action apply;
             try
             {
-                var apply = await Task.Run(run);
-                bool superseded;
-                lock (_gate) superseded = _next is { } waiting && !Equals(waiting.Key, key);
-                if (!superseded) apply();
+                apply = await Task.Run(run);
             }
             catch (Exception e)
             {
-                _onError($"{what} failed", e);
+                Report($"{what} failed", e);
+                continue;
             }
+            bool superseded;
+            lock (_gate) superseded = _next is { } waiting && !Equals(waiting.Key, key);
+            if (superseded) continue;
+            try
+            {
+                apply();
+            }
+            catch (Exception e) when (SynchronizationContext.Current is { } context)
+            {
+                var error = ExceptionDispatchInfo.Capture(e);
+                context.Post(_ => error.Throw(), null);
+            }
+            catch (Exception e)
+            {
+                Report($"{what}: showing the result failed", e);
+            }
+        }
+    }
+
+    /// <summary>Reports to the sink; a sink that throws (the log can't be written) mustn't stop the queries.</summary>
+    private void Report(string message, Exception e)
+    {
+        try
+        {
+            _onError(message, e);
+        }
+        catch (Exception)
+        {
+            // Nowhere left to say it.
         }
     }
 }

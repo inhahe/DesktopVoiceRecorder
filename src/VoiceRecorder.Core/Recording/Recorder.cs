@@ -289,16 +289,18 @@ public sealed class Recorder : IDisposable
     /// Removes a file with nothing in it: a reservation a take never wrote to, or what a take that
     /// failed to finalise left before writing anything. Never touches one with data in it.
     /// </summary>
-    private static void DeleteIfEmpty(string path)
+    /// <returns>Whether the file was empty and is gone.</returns>
+    private static bool DeleteIfEmpty(string path)
     {
-        if (StorageInfo.FileLength(path) != 0) return; // data in it, gone, or unreadable
+        if (StorageInfo.FileLength(path) != 0) return false; // data in it, gone, or unreadable
         try
         {
             File.Delete(path);
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Left behind as an empty file, which harms nothing.
+            return false; // left behind as an empty file, which harms nothing
         }
     }
 
@@ -429,12 +431,15 @@ public sealed class Recorder : IDisposable
         {
             error = e;
         }
-        var duration = TimeSpan.FromSeconds((double)engine.Frames / rate);
+        var frames = engine.Frames;
+        var duration = TimeSpan.FromSeconds((double)frames / rate);
         var clipped = engine.ClippedSamples;
         engine.Dispose();
-        if (error is not null) DeleteIfEmpty(path);
-        // There but unreadable (the drive just dropped, say) still counts as kept, its size unknown.
-        var kept = File.Exists(path);
+        // Kept is known from what the take did, not asked of the drive: a take that captured nothing
+        // was discarded, and one whose file is still empty after an error is removed. Asking would
+        // cost a second call on a drive that may hang, and File.Exists says "no" for one that has
+        // dropped, which would report a saved take as nothing recorded.
+        var kept = frames > 0 && !(error is not null && DeleteIfEmpty(path));
         return new StopReport(kept ? path : null, error?.Message, clipped, duration, kept ? StorageInfo.FileLength(path) : null);
     }
 
@@ -525,6 +530,13 @@ public sealed class Recorder : IDisposable
     private void SyncInput()
     {
         var target = InputDevices.Effective(Inputs, _input);
+        if (target is null)
+        {
+            // Gone, not failing: no retry is due, and whatever its problem was, it is now simply
+            // missing, which the prompt says as such.
+            StopRetrying();
+            InputProblem = null;
+        }
         switch (State)
         {
             case RecorderState.Recording:
@@ -610,6 +622,10 @@ public sealed class Recorder : IDisposable
         {
             RetryingInput = true;
             _retryTimer.Change(_retryDelay, Timeout.InfiniteTimeSpan);
+        }
+        else
+        {
+            StopRetrying(); // one an earlier failure armed would try past the limit
         }
     }
 
@@ -738,9 +754,10 @@ public sealed class Recorder : IDisposable
         if (_disposed) return;
         _disposed = true;
         _backend.InputsChanged -= OnBackendInputsChanged;
-        _diskTimer.Dispose();
-        _retryTimer.Dispose();
         StopNow();
         StopMonitoring();
+        // Last: stopping still sets them.
+        _diskTimer.Dispose();
+        _retryTimer.Dispose();
     }
 }

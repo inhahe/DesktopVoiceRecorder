@@ -15,9 +15,10 @@ namespace VoiceRecorder.Audio;
 /// to the thread that pushes.</para>
 /// <para>What the bars show depends neither on how the audio arrives in buffers nor on the sample
 /// rate: analyses happen at fixed points in the audio, the window is a fixed length of time, and
-/// <see cref="TakeBands"/> returns the peak since its previous call, so a short sound is shown at
-/// its full height however many analyses fall between two frames (several at once when the
-/// processing thread catches up after a stall).</para>
+/// <see cref="TakeBands"/> shows the latest analysis together with any rise since the previous
+/// read, so a short sound reaches its full height however many analyses fall between two frames
+/// (several at once when the processing thread catches up after a stall), while a falling bar is
+/// never held back.</para>
 /// </remarks>
 public sealed class SpectrumAnalyzer
 {
@@ -27,7 +28,7 @@ public sealed class SpectrumAnalyzer
     /// <summary>
     /// The audio each analysis looks at: 2048 frames at 48 kHz. Fixed in time rather than in frames,
     /// so a sound that stops lets go of the bars as quickly at 8 kHz as at 192 kHz; and at least two
-    /// hops long (see <see cref="Configure"/>).
+    /// hops long (see <see cref="Geometry"/>).
     /// </summary>
     public const double WindowSeconds = 2048.0 / 48000;
 
@@ -40,30 +41,74 @@ public sealed class SpectrumAnalyzer
     /// <summary>Per-analysis decay that makes <see cref="FallSeconds"/> hold.</summary>
     private static readonly float Decay = MathF.Pow(0.01f, 1f / (FallSeconds * UpdatesPerSecond));
 
+    /// <summary>How long, in analyses, a rise waits to be read before it is dropped: half a second.</summary>
+    private const int RiseHold = UpdatesPerSecond / 2;
+
+    /// <summary>Everything that depends on the sample rate, built once per rate and replaced whole.</summary>
+    private sealed class Geometry
+    {
+        public Geometry(int sampleRate, int bandCount)
+        {
+            SampleRate = sampleRate;
+            Hop = sampleRate / UpdatesPerSecond;
+            WindowLength = WindowLengthFor(sampleRate);
+            FftSize = FftSizeFor(sampleRate);
+            // Distinct band edges need a bin per band between bin 2 and the top.
+            if (sampleRate < UpdatesPerSecond || FftSize / 2 - 2 < bandCount)
+                throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, $"Too low a rate for {bandCount} bands.");
+            // Every sample must count: Hann windows that overlap by half or more weigh each sample at
+            // least 0.5 in one of them. Overlapping less, a click between two windows all but vanishes.
+            if (WindowLength < 2 * Hop)
+                throw new InvalidOperationException($"A {WindowLength}-frame window for a {Hop}-frame hop.");
+            Window = new float[WindowLength];
+            for (var i = 0; i < WindowLength; i++)
+                Window[i] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (WindowLength - 1)));
+            BandEdges = SpectrumAnalyzer.BandEdges(bandCount, FftSize);
+            Ring = new float[WindowLength];
+            Re = new float[FftSize];
+            Im = new float[FftSize];
+        }
+
+        public int SampleRate { get; }
+
+        /// <summary>Frames between analyses.</summary>
+        public int Hop { get; }
+
+        /// <summary>Frames each analysis looks at.</summary>
+        public int WindowLength { get; }
+
+        /// <summary>The window rounded up to a power of two; the FFT input past the window is zero.</summary>
+        public int FftSize { get; }
+
+        public float[] Window { get; }
+
+        public int[] BandEdges { get; }
+
+        public float[] Ring { get; }
+
+        public float[] Re { get; }
+
+        public float[] Im { get; }
+    }
+
     private readonly int _bandCount;
     private readonly float[] _smoothed;
-
-    // Sized for the rate of the audio being pushed (see Configure); empty until the first push.
-    private int _sampleRate;
-    private int _hop;
-    private int _windowLength;
-    private int _fftSize;
-    private float[] _window = [];
-    private float[] _ring = [];
-    private float[] _re = [];
-    private float[] _im = [];
-    private int[] _bandEdges = [];
+    private readonly bool[] _rose;
+    private Geometry? _geometry;
     private int _ringPos;
-    private int _filled;
     private int _sinceLastFft;
 
     private readonly Lock _lock = new();
 
-    /// <summary>The highest each band reached since the last <see cref="TakeBands"/>. Guarded by <see cref="_lock"/>.</summary>
-    private readonly float[] _peaks;
+    /// <summary>The bands after the latest analysis. Guarded by <see cref="_lock"/>.</summary>
+    private readonly float[] _latest;
 
-    /// <summary>True when <see cref="_peaks"/> has been taken and the next analysis starts it afresh. Guarded by <see cref="_lock"/>.</summary>
-    private bool _peaksTaken = true;
+    /// <summary>The highest each band rose to since the last <see cref="TakeBands"/>, and in which analysis. Guarded by <see cref="_lock"/>.</summary>
+    private readonly float[] _risePeak;
+    private readonly long[] _riseAt;
+
+    /// <summary><see cref="Analyses"/> as of the latest analysis, for <see cref="TakeBands"/>. Guarded by <see cref="_lock"/>.</summary>
+    private long _published;
 
     /// <param name="bandCount">How many bars to produce.</param>
     public SpectrumAnalyzer(int bandCount = 48)
@@ -71,7 +116,10 @@ public sealed class SpectrumAnalyzer
         ArgumentOutOfRangeException.ThrowIfLessThan(bandCount, 1);
         _bandCount = bandCount;
         _smoothed = new float[bandCount];
-        _peaks = new float[bandCount];
+        _rose = new bool[bandCount];
+        _latest = new float[bandCount];
+        _risePeak = new float[bandCount];
+        _riseAt = new long[bandCount];
     }
 
     public int BandCount => _bandCount;
@@ -122,109 +170,111 @@ public sealed class SpectrumAnalyzer
     /// </summary>
     public void Push(ReadOnlySpan<float> interleaved, int channels, int sampleRate)
     {
-        if (sampleRate != _sampleRate) Configure(sampleRate);
+        if (_geometry is not { } g || g.SampleRate != sampleRate)
+        {
+            g = _geometry = new Geometry(sampleRate, _bandCount);
+            Reset();
+        }
         for (var i = 0; i + channels <= interleaved.Length; i += channels)
         {
             var acc = 0f;
             for (var c = 0; c < channels; c++) acc += interleaved[i + c];
-            _ring[_ringPos] = acc / channels;
-            _ringPos = (_ringPos + 1) % _windowLength;
-            if (_filled < _windowLength) _filled++;
-            if (++_sinceLastFft >= _hop && _filled >= _windowLength)
+            g.Ring[_ringPos] = acc / channels;
+            _ringPos = (_ringPos + 1) % g.WindowLength;
+            if (++_sinceLastFft >= g.Hop)
             {
                 _sinceLastFft = 0;
-                Analyse();
+                Analyse(g);
             }
         }
     }
 
-    private void Configure(int sampleRate)
-    {
-        var fftSize = FftSizeFor(sampleRate);
-        // Distinct band edges need a bin per band between bin 2 and the top.
-        if (sampleRate < UpdatesPerSecond || fftSize / 2 - 2 < _bandCount)
-            throw new ArgumentOutOfRangeException(nameof(sampleRate), sampleRate, $"Too low a rate for {_bandCount} bands.");
-        _sampleRate = sampleRate;
-        _hop = sampleRate / UpdatesPerSecond;
-        _windowLength = WindowLengthFor(sampleRate);
-        // Every sample must count: Hann windows that overlap by half or more weigh each sample at
-        // least 0.5 in one of them. Overlapping less, a click between two windows all but vanishes.
-        if (_windowLength < 2 * _hop)
-            throw new InvalidOperationException($"A {_windowLength}-frame window for a {_hop}-frame hop.");
-        _fftSize = fftSize;
-        _window = new float[_windowLength];
-        for (var i = 0; i < _windowLength; i++)
-            _window[i] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (_windowLength - 1)));
-        _ring = new float[_windowLength];
-        _re = new float[fftSize];
-        _im = new float[fftSize];
-        _bandEdges = BandEdges(_bandCount, fftSize);
-        Reset();
-    }
-
-    private void Analyse()
+    private void Analyse(Geometry g)
     {
         // The window, oldest sample first, then zeros up to the FFT size.
-        for (var k = 0; k < _windowLength; k++)
-            _re[k] = _ring[(_ringPos + k) % _windowLength] * _window[k];
-        Array.Clear(_re, _windowLength, _fftSize - _windowLength);
-        Array.Clear(_im);
-        Fft.Transform(_re, _im, _fftSize);
+        for (var k = 0; k < g.WindowLength; k++)
+            g.Re[k] = g.Ring[(_ringPos + k) % g.WindowLength] * g.Window[k];
+        Array.Clear(g.Re, g.WindowLength, g.FftSize - g.WindowLength);
+        Array.Clear(g.Im);
+        Fft.Transform(g.Re, g.Im, g.FftSize);
 
         // A full-scale sine through a Hann window peaks at a quarter of the window's length.
-        var fullScale = _windowLength / 4f;
+        var fullScale = g.WindowLength / 4f;
         for (var b = 0; b < _bandCount; b++)
         {
-            var start = _bandEdges[b];
-            var end = Math.Max(start + 1, _bandEdges[b + 1]);
-            var peak = 0f;
-            for (var bin = start; bin < end && bin <= _fftSize / 2; bin++)
+            var start = g.BandEdges[b];
+            var end = Math.Max(start + 1, g.BandEdges[b + 1]);
+            var peakPower = 0f; // the loudest bin, compared by power: one square root per band
+            for (var bin = start; bin < end && bin <= g.FftSize / 2; bin++)
             {
-                var mag = MathF.Sqrt(_re[bin] * _re[bin] + _im[bin] * _im[bin]) / fullScale;
-                if (mag > peak) peak = mag;
+                var power = g.Re[bin] * g.Re[bin] + g.Im[bin] * g.Im[bin];
+                if (power > peakPower) peakPower = power;
             }
-            var db = 20f * MathF.Log10(peak + 1e-7f);
+            var db = 20f * MathF.Log10(MathF.Sqrt(peakPower) / fullScale + 1e-7f);
             var norm = Math.Clamp((db + DbFloor) / DbFloor, 0f, 1f);
             // Never below the current reading: a steady tone that reads a hair lower than last time
             // must not drop the bar by a whole decay step.
-            _smoothed[b] = float.IsNaN(norm) ? _smoothed[b] * Decay : Math.Max(norm, _smoothed[b] * Decay);
+            var before = _smoothed[b];
+            _smoothed[b] = float.IsNaN(norm) ? before * Decay : Math.Max(norm, before * Decay);
+            _rose[b] = _smoothed[b] > before;
         }
         Analyses++;
         lock (_lock)
         {
             for (var b = 0; b < _bandCount; b++)
-                _peaks[b] = _peaksTaken ? _smoothed[b] : Math.Max(_peaks[b], _smoothed[b]);
-            _peaksTaken = false;
+            {
+                _latest[b] = _smoothed[b];
+                // A higher rise replaces the one held, and so does any rise once that one is stale.
+                if (_rose[b] && (_smoothed[b] >= _risePeak[b] || Analyses - _riseAt[b] >= RiseHold))
+                {
+                    _risePeak[b] = _smoothed[b];
+                    _riseAt[b] = Analyses;
+                }
+            }
+            _published = Analyses;
         }
     }
 
     /// <summary>
-    /// The bars to draw, 0..1, lowest frequency first: the highest each band reached since the
-    /// previous call, or the same as then if nothing has been analysed since. Meant for one reader,
-    /// which would otherwise take the other's peaks.
+    /// The bars to draw, 0..1, lowest frequency first: the latest analysis, but no lower than the
+    /// highest each band rose to since the previous call. A rise is what a reader that missed
+    /// analyses would miss (a click among several analysed at once has decayed by the last); a fall
+    /// it can't miss, so a falling bar shows where it is now. A rise older than half a second is
+    /// dropped: nobody was reading then (the window was minimised), and showing it now would flash
+    /// a sound long past. Meant for one reader, which would otherwise take the other's rises.
     /// </summary>
     public float[] TakeBands()
     {
         lock (_lock)
         {
-            _peaksTaken = true;
-            return (float[])_peaks.Clone();
+            var bands = new float[_bandCount];
+            for (var b = 0; b < _bandCount; b++)
+            {
+                var rise = _published - _riseAt[b] < RiseHold ? _risePeak[b] : 0f;
+                _risePeak[b] = 0f;
+                bands[b] = Math.Max(_latest[b], rise);
+            }
+            return bands;
         }
     }
 
     /// <summary>Clears the meter, e.g. when capture pauses or stops. From the thread that pushes, or once it has stopped.</summary>
     public void Reset()
     {
+        // The window starts as silence rather than empty, so the first analysis comes a hop in, on
+        // the same grid as the rest: waiting for a full window instead, sound in its first part
+        // would only ever be seen near that one window's edge.
+        if (_geometry is { } g) Array.Clear(g.Ring);
         _ringPos = 0;
-        _filled = 0;
         _sinceLastFft = 0;
         Analyses = 0;
         Array.Clear(_smoothed);
-        Array.Clear(_ring);
         lock (_lock)
         {
-            Array.Clear(_peaks);
-            _peaksTaken = true;
+            Array.Clear(_latest);
+            Array.Clear(_risePeak);
+            Array.Clear(_riseAt);
+            _published = 0;
         }
     }
 }
