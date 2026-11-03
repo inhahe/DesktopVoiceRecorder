@@ -24,12 +24,14 @@ public class RepairTests
     }
 
     /// <summary>The repaired copy reads as a finished recording: whole, as long, and seekable.</summary>
-    private static void AssertWhole(string output, TimeSpan length)
+    private static void AssertWhole(string output, TimeSpan length, string asExtension)
     {
-        var after = RecordingInfo.Inspect(output);
+        var after = RecordingInfo.Inspect(output, asExtension);
         Assert.False(after.Unfinished);
         Assert.Equal(length.TotalSeconds, after.Duration!.Value.TotalSeconds, 0.05);
-        using var reader = new MediaFoundationReader(output);
+        var named = output + asExtension; // Media Foundation goes by the name
+        File.Copy(output, named);
+        using var reader = new MediaFoundationReader(named);
         Assert.True(reader.Length > 0);
         reader.CurrentTime = TimeSpan.FromSeconds(1);
         Assert.True(reader.Read(new byte[4096], 0, 4096) > 0);
@@ -44,9 +46,9 @@ public class RepairTests
         var before = RecordingInfo.Inspect(path);
         Assert.True(before.Unfinished);
 
-        var output = dir.File("whole.wma");
+        var output = dir.File("cut.wma.repairing"); // as the app names the copy
         Assert.Null(RecordingRepair.WriteRepaired(path, output));
-        AssertWhole(output, before.Duration!.Value);
+        AssertWhole(output, before.Duration!.Value, ".wma");
         Assert.True(RecordingInfo.Inspect(path).Unfinished); // the recording itself is left as it was
     }
 
@@ -59,10 +61,11 @@ public class RepairTests
         var before = RecordingInfo.Inspect(path);
         Assert.True(before.Unfinished);
 
-        var output = dir.File("whole.m4a");
+        var output = dir.File("quick.m4a.repairing");
         Assert.Null(RecordingRepair.WriteRepaired(path, output));
         Assert.False(Mp4Fragments.IsFragmented(output));
-        AssertWhole(output, before.Duration!.Value);
+        AssertWhole(output, before.Duration!.Value, ".m4a");
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.remux")); // the rewrite left nothing behind
     }
 
     [Fact]
@@ -74,15 +77,26 @@ public class RepairTests
         Assert.True(before.Unfinished);
         Assert.Equal(2.5, before.Duration!.Value.TotalSeconds, 3);
 
-        var output = dir.File("whole.wav");
+        var output = dir.File("cut.wav.repairing");
         Assert.Null(RecordingRepair.WriteRepaired(path, output));
-        AssertWhole(output, before.Duration.Value);
+        AssertWhole(output, before.Duration.Value, ".wav");
         var original = File.ReadAllBytes(path);
         var repaired = File.ReadAllBytes(output);
         Assert.Equal(44 + 80000, repaired.Length); // the odd byte cut short is gone
         Assert.Equal(original.AsSpan(44, 80000).ToArray(), repaired.AsSpan(44).ToArray()); // the samples as they were
         Assert.Equal(80000u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(repaired.AsSpan(40)));
         Assert.Equal(80036u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(repaired.AsSpan(4)));
+    }
+
+    /// <summary>A repair's copy, named .repairing, is read as the recording's own type, not as an unknown file.</summary>
+    [Fact]
+    public void A_copy_is_inspected_as_its_recording_s_type()
+    {
+        using var dir = new TestAudio.TempDir();
+        var copy = dir.File("cut.wav.repairing");
+        TestAudio.UnfinishedWav(copy, 16000, 1.0);
+        Assert.True(RecordingInfo.Inspect(copy, ".wav").Unfinished);
+        Assert.Equal(1.0, RecordingInfo.Inspect(copy, ".wav").Duration!.Value.TotalSeconds, 3);
     }
 
     [Fact]

@@ -14,7 +14,7 @@ namespace VoiceRecorder.Files;
 /// <param name="DataLength">The bytes of samples there really are.</param>
 /// <param name="IsRf64">The file is RF64, its sizes in a ds64 chunk.</param>
 /// <param name="SizesRight">The header's data size is filled in and within the file: other players read it as it is.</param>
-internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataLength, bool IsRf64 = false, bool SizesRight = true)
+internal sealed record WavLayout(byte[] FormatChunk, long DataOffset, long DataLength, bool IsRf64, bool SizesRight)
 {
     /// <summary>Bytes per second of audio, from the fmt chunk.</summary>
     public int ByteRate => BinaryPrimitives.ReadInt32LittleEndian(FormatChunk.AsSpan(8));

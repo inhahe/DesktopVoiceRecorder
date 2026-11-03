@@ -384,7 +384,7 @@ public partial class MainWindow : Window, IMainView
         {
             RecordingsGrid.IsEnabled = true;
         }
-        if (problem is not null) ShowError("Couldn't repair", problem);
+        if (problem is not null) ShowError("Repair", problem);
         else _vm.SetStatus($"Repaired {r.Name}. The original is in the Recycle Bin.", file: r.Path);
     }
 

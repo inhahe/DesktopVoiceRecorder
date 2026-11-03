@@ -70,7 +70,10 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     /// that doesn't say), as far as it has played, and at least a second: a bar whose end is its
     /// start draws its thumb at the end.
     /// </summary>
-    public double SliderMaximum => _duration > 0 ? _duration : Math.Max(1, _position);
+    public double SliderMaximum => _duration > 0 ? _duration : Math.Max(1, _furthest);
+
+    /// <summary>The furthest the recording loaded has played, for <see cref="SliderMaximum"/>: a seek back mustn't shrink the bar.</summary>
+    private double _furthest;
 
     /// <summary>Where playback is, in seconds; setting it (the position slider) seeks there.</summary>
     public double PositionSeconds
@@ -78,7 +81,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         get => _position;
         set
         {
-            if (Set(ref _position, Clamp(value))) Raise(nameof(PositionText), nameof(SliderMaximum));
+            if (Set(ref _position, Clamp(value))) Raise(nameof(PositionText));
             if (!_isScrubbing) _playback?.Seek(TimeSpan.FromSeconds(_position)); // even to where it is shown: Stop's rewind
         }
     }
@@ -136,6 +139,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         _ended = false;
         Error = null;
         IsOpening = true;
+        _furthest = 0;
         DurationSeconds = 0;
         SetPosition(0);
         Raise(nameof(Path), nameof(Title), nameof(HasRecording));
@@ -243,6 +247,7 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
         _path = null;
         Raise(nameof(Path), nameof(Title), nameof(HasRecording));
         IsOpening = false;
+        _furthest = 0;
         DurationSeconds = 0;
         SetPosition(0);
         await Settled();
@@ -293,7 +298,12 @@ public sealed class PlayerViewModel : ViewModelBase, IDisposable
     /// <summary>Shows a position without seeking to it.</summary>
     private void SetPosition(double seconds)
     {
-        if (Set(ref _position, Clamp(seconds), nameof(PositionSeconds))) Raise(nameof(PositionText), nameof(SliderMaximum));
+        if (Set(ref _position, Clamp(seconds), nameof(PositionSeconds))) Raise(nameof(PositionText));
+        if (_position > _furthest)
+        {
+            _furthest = _position;
+            Raise(nameof(SliderMaximum));
+        }
     }
 
     /// <summary>Within the recording; a recording whose length isn't known (reported as 0) has no end to keep to.</summary>

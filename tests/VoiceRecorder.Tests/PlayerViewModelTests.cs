@@ -336,12 +336,53 @@ public class PlayerViewModelTests : IDisposable
             await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Unfinished);
             await list.PlayAsync(list.Items[0]);
 
+            var recorded = File.GetLastWriteTime(path);
+            list.Selected = list.Items[0];
             Assert.Null(await list.RepairAsync(list.Items[0], IntPtr.Zero));
             Assert.Null(list.Player.Path); // let go of before the file was replaced
-            Assert.True(File.Exists(System.IO.Path.Combine(bin, "Take.wav")));
+            Assert.True(File.Exists(System.IO.Path.Combine(bin, "Take (original).wav")));
             Assert.False(Files.RecordingInfo.Inspect(path).Unfinished);
+            Assert.Equal(recorded, File.GetLastWriteTime(path)); // still listed as when it was recorded
             Assert.False(File.Exists(path + ".repairing"));
-            await TestUi.Until(() => list.Items.Count == 1 && !list.Items[0].Unfinished);
+            var row = Assert.Single(list.Items);
+            Assert.False(row.Unfinished);
+            Assert.Same(row, list.Selected); // the repaired row, still selected
+        });
+    }
+
+    /// <summary>A Recycle Bin that refuses the original (a share with none, say): it stays beside the repaired recording, listed.</summary>
+    [Fact]
+    public void An_original_the_bin_refuses_is_kept_beside_the_repaired_one()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            var path = TestAudio.UnfinishedWav(_dir.File("Take.wav"), 16000, 2.0);
+            using var list = new RecordingsViewModel(dispatcher, Opener(p => new FakePlayback(p)),
+                recycle: (p, _) => throw new IOException("There is no Recycle Bin here."));
+            list.SetFolder(_dir.Path);
+            await TestUi.Until(() => list.Items.Count == 1 && list.Items[0].Unfinished);
+
+            var problem = await list.RepairAsync(list.Items[0], IntPtr.Zero);
+            Assert.Contains("Take (original).wav", problem);
+            Assert.False(Files.RecordingInfo.Inspect(path).Unfinished);
+            Assert.True(Files.RecordingInfo.Inspect(_dir.File("Take (original).wav")).Unfinished); // the original, as it was
+            await TestUi.Until(() => list.Items.Count == 2);
+        });
+    }
+
+    /// <summary>With no length known, seeking back mustn't shrink the bar under what has been heard.</summary>
+    [Fact]
+    public void The_position_bar_keeps_its_end_when_seeking_back()
+    {
+        TestUi.Run(async dispatcher =>
+        {
+            FakePlayback? fake = null;
+            using var player = new PlayerViewModel(dispatcher, Opener(path => fake = new FakePlayback(path) { Duration = TimeSpan.Zero }));
+            await player.PlayAsync(_dir.File("cut.wma"));
+            fake!.Seek(TimeSpan.FromSeconds(40)); // played on to 40 s
+            await TestUi.Until(() => player.PositionSeconds > 39.9);
+            player.PositionSeconds = 10; // a click a quarter of the way along
+            Assert.Equal(40, player.SliderMaximum);
         });
     }
 

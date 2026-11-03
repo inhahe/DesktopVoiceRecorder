@@ -515,7 +515,7 @@
                                 <MenuItem Header="_Copy path" Click="OnCopyPath" />
                                 <Separator />
                                 <MenuItem Header="_Rename…" InputGestureText="F2" Click="OnRenameRecording" />
-                                <MenuItem x:Name="RepairMenuItem" Header="Re_pair…" Click="OnRepairRecording"
+                                <MenuItem x:Name="RepairMenuItem" Header="R_epair…" Click="OnRepairRecording"
                                           ToolTip="Make a recording cut off mid-take whole, so every player reads it. The original goes to the Recycle Bin." />
                                 <MenuItem Header="_Delete" InputGestureText="Del" Click="OnDeleteRecording" />
                             </ContextMenu>

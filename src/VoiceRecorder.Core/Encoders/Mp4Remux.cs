@@ -33,7 +33,22 @@ internal static class Mp4Remux
         if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
         // Copying runs at hundreds of MB/s; this allows for a slow share and a stalled moment.
         var tolerance = TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02); // a frame of priming, one of padding
-        return ToPlain(path, (p, abandoned) => Copy(p, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
+        return ToPlain(path, (p, abandoned) => Copy(p, p + ".remux", replace: true, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
+    }
+
+    /// <summary>
+    /// Writes a plain MP4 of the fragmented one at <paramref name="source"/> to
+    /// <paramref name="destination"/>, leaving the source as it is: for a repair, which puts the
+    /// copy in place itself. The same checks, room and time limit as <see cref="ToPlain(string, TimeSpan, int)"/>.
+    /// </summary>
+    /// <returns>Why it couldn't, or null; on failure nothing is left at <paramref name="destination"/>.</returns>
+    public static string? WritePlain(string source, string destination, TimeSpan recorded, int sampleRate)
+    {
+        var size = new FileInfo(source).Length;
+        var free = StorageInfo.FreeBytes(Path.GetDirectoryName(destination)!);
+        if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
+        var tolerance = TimeSpan.FromSeconds(2048.0 / sampleRate + 0.02);
+        return ToPlain(source, (p, abandoned) => Copy(p, destination, replace: false, recorded, tolerance, abandoned), TimeSpan.FromSeconds(30 + size / (1 << 20)));
     }
 
     /// <summary>
@@ -58,13 +73,13 @@ internal static class Mp4Remux
     }
 
     /// <summary>
-    /// Writes the plain copy and puts it in place of <paramref name="path"/>, unless it isn't as
+    /// Writes the plain copy of <paramref name="path"/> to <paramref name="temp"/> and, if
+    /// <paramref name="replace"/>, puts it in place of <paramref name="path"/>; unless it isn't as
     /// long as <paramref name="recorded"/> (a read of the fragments that stopped short), or it was
     /// <paramref name="abandoned"/> by then. Whatever goes wrong, the copy is removed.
     /// </summary>
-    private static string? Copy(string path, TimeSpan recorded, TimeSpan tolerance, Func<bool> abandoned)
+    private static string? Copy(string path, string temp, bool replace, TimeSpan recorded, TimeSpan tolerance, Func<bool> abandoned)
     {
-        var temp = path + ".remux";
         var replaced = false;
         IMFSourceReader? reader = null;
         IMFMediaType? type = null;
@@ -127,8 +142,8 @@ internal static class Mp4Remux
                         $"The copy is {copy.TotalTime.TotalSeconds:F3} s long; {copied.TotalSeconds:F3} s were copied of {recorded.TotalSeconds:F3} s recorded.");
             }
             if (abandoned()) throw new InvalidDataException("Given up on.");
-            File.Move(temp, path, overwrite: true);
-            replaced = true;
+            if (replace) File.Move(temp, path, overwrite: true);
+            replaced = true; // in place, or kept where the caller wants it
             return null;
         }
         catch (Exception e) when (e is COMException or IOException or UnauthorizedAccessException or InvalidDataException)

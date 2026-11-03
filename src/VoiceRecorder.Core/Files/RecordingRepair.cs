@@ -12,30 +12,63 @@ namespace VoiceRecorder.Files;
 /// </summary>
 public static class RecordingRepair
 {
+    /// <summary>Free space to leave on the drive beyond the copy itself: a take may be recording to it.</summary>
+    private const long SpareBytes = 64L << 20;
+
+    /// <summary>How far the copy's length may stray from the recording's: an AAC frame or two of priming and padding.</summary>
+    private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(0.1);
+
     /// <summary>
     /// Writes <paramref name="path"/> made whole to <paramref name="output"/>, leaving the
-    /// recording itself as it is, and checks the result plays; why it couldn't, or null. Waits on
-    /// the drive: not for the UI thread.
+    /// recording itself as it is, and checks the copy reads back, as the recording's own type, as a
+    /// finished recording as long as the recording; why it couldn't, or null. On failure nothing is
+    /// left at <paramref name="output"/>. Waits on the drive: not for the UI thread.
     /// </summary>
     public static string? WriteRepaired(string path, string output)
     {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
         try
         {
-            var problem = Path.GetExtension(path).ToLowerInvariant() switch
+            var before = RecordingInfo.Inspect(path);
+            if (!before.Unfinished || before.Duration is not { } length) return "it doesn't need repairing, or can't be read";
+            var size = new FileInfo(path).Length;
+            var free = StorageInfo.FreeBytes(Path.GetDirectoryName(output)!);
+            if (free < size + SpareBytes) return $"only {StorageInfo.FormatBytes(free)} free, too little for the copy";
+
+            var problem = ext switch
             {
                 ".wma" => Wma(path, output),
-                ".m4a" or ".mp4" => Mp4(path, output),
+                ".m4a" or ".mp4" => Mp4(path, output, length),
                 ".wav" => Wav(path, output),
                 _ => "only WMA, M4A and WAV recordings can be repaired",
             };
-            if (problem is not null) return problem;
-            return RecordingInfo.Inspect(output) is { Unfinished: false, Duration: { } length } && length > TimeSpan.Zero
-                ? null
-                : "the repaired copy didn't read back as a whole recording";
+            problem ??= RecordingInfo.Inspect(output, ext) switch
+            {
+                { Unfinished: true } => "the repaired copy still reads as unfinished",
+                { Duration: null } => "the repaired copy can't be read back",
+                { Duration: { } copied } when (copied - length).Duration() > Tolerance =>
+                    $"the repaired copy is {copied.TotalSeconds:F2} s long, the recording {length.TotalSeconds:F2} s",
+                _ => null,
+            };
+            if (problem is not null) TryDelete(output);
+            return problem;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Runtime.InteropServices.COMException)
         {
+            TryDelete(output);
             return e.Message;
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // A leftover copy: the recordings list removes it later (it isn't audio it lists).
         }
     }
 
@@ -50,15 +83,12 @@ public static class RecordingRepair
         return null;
     }
 
-    /// <summary>A copy rewritten as a plain MP4 (<see cref="Mp4Remux"/>), checked against the length its fragments give.</summary>
-    private static string? Mp4(string path, string output)
+    /// <summary>A plain MP4 of the fragments, written straight to the copy (<see cref="Mp4Remux.WritePlain"/>).</summary>
+    private static string? Mp4(string path, string output, TimeSpan length)
     {
-        var recorded = Mp4Fragments.Duration(path);
-        if (recorded is null) return "it has no whole fragment to keep";
         int rate;
         using (var reader = new NAudio.Wave.MediaFoundationReader(path)) rate = reader.WaveFormat.SampleRate;
-        File.Copy(path, output, overwrite: true);
-        return Mp4Remux.ToPlain(output, recorded.Value, rate);
+        return Mp4Remux.WritePlain(path, output, length, rate);
     }
 
     /// <summary>A copy with both sizes filled in, ending after its last whole frame.</summary>

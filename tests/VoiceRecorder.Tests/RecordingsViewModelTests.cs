@@ -86,6 +86,26 @@ public class RecordingsViewModelTests : IDisposable
         Assert.True(File.Exists(fresh));
     }
 
+    /// <summary>
+    /// A repair's copy left behind goes too, but only beside its recording: with the recording gone,
+    /// the copy may be all there is of it.
+    /// </summary>
+    [Fact]
+    public void A_repair_copy_left_behind_goes_only_while_its_recording_is_there()
+    {
+        File.WriteAllBytes(_dir.File("Take.wav"), [1, 2, 3]);
+        var beside = _dir.File("Take.wav.repairing");
+        var alone = _dir.File("Gone.wav.repairing");
+        File.WriteAllBytes(beside, [1, 2, 3]);
+        File.WriteAllBytes(alone, [1, 2, 3]);
+        File.SetLastWriteTimeUtc(beside, DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(alone, DateTime.UtcNow.AddHours(-1));
+
+        RecordingsViewModel.List(_dir.Path);
+        Assert.False(File.Exists(beside));
+        Assert.True(File.Exists(alone));
+    }
+
     [Fact]
     public async Task Rename_refuses_a_name_windows_wont_take()
     {

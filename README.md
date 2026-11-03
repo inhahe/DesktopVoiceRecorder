@@ -91,8 +91,10 @@ for a desktop rather than a phone.
   the take), plays in this app as it is, but other players may show no length, refuse to seek,
   or not play it at all. The list marks one with a warning sign; right-click it and choose
   **Repair…** to make it whole: a WMA gets its header finished, an M4A left in fragments becomes an
-  ordinary M4A, a WAV gets its sizes filled in. A complete copy takes the recording's place, and the
-  original goes to the Recycle Bin, so nothing is lost.
+  ordinary M4A, a WAV gets its sizes filled in. A complete copy is made and checked first, then
+  takes the recording's place (keeping its date), and the original goes to the Recycle Bin, so
+  nothing is lost. Where there is no Recycle Bin (some network shares), the original is kept beside
+  it as "*name* (original)".
 - **Recordings list:** the recordings in the save folder, with their length, size, type and date,
   kept up to date as files appear. Right-click to open one in another app, show it in Explorer,
   copy the path, rename (**F2**) or delete to the Recycle Bin (**Del**). A file that can't go to the

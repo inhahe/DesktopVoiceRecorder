@@ -13,7 +13,7 @@ public static class RecordingInfo
     /// The length of the audio in <paramref name="path"/>, or null when it can't be told. WAV
     /// (including RF64, and a header whose sizes were never filled in) and Ogg Opus are read
     /// directly; anything else is asked of Media Foundation, and an MP4 or WMA it gives no length
-    /// (one cut off mid-recording) is measured from its data (<see cref="FromData"/>).
+    /// (one cut off mid-recording) is measured from its data: its fragments, its packets.
     /// </summary>
     public static TimeSpan? Duration(string path) => Inspect(path).Duration;
 
@@ -30,11 +30,12 @@ public static class RecordingInfo
     /// header has no length. Any file can sit in the folder, damaged or not: a file that can't be
     /// read is of unknown length, not an error.
     /// </summary>
-    public static Inspection Inspect(string path)
+    /// <param name="asExtension">Read it as this type (".wav", say) rather than by its own extension: a repair's copy, named <c>.repairing</c> until it takes the recording's place.</param>
+    public static Inspection Inspect(string path, string? asExtension = null)
     {
         try
         {
-            switch (Path.GetExtension(path).ToLowerInvariant())
+            switch ((asExtension ?? Path.GetExtension(path)).ToLowerInvariant())
             {
                 case ".wav":
                 {
@@ -50,7 +51,8 @@ public static class RecordingInfo
                 case ".m4a" or ".mp4":
                 {
                     var d = MediaFoundationDuration(path);
-                    return new(d > TimeSpan.Zero ? d : Mp4Fragments.Duration(path), Mp4Fragments.IsFragmented(path));
+                    var (measured, fragmented) = Mp4Fragments.Read(path);
+                    return new(d > TimeSpan.Zero ? d : measured, fragmented);
                 }
                 case ".wma":
                 {
@@ -67,12 +69,6 @@ public static class RecordingInfo
         {
             return new(null, false);
         }
-    }
-
-    internal static TimeSpan? WavDuration(string path)
-    {
-        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return WavLayout.Read(f) is { } wav ? TimeSpan.FromSeconds((double)wav.DataLength / wav.ByteRate) : null;
     }
 
     /// <summary>

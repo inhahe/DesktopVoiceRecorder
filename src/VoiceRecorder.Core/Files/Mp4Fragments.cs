@@ -13,36 +13,19 @@ internal static class Mp4Fragments
     /// The audio in the whole fragments of the first track of <paramref name="path"/> (a fragment
     /// counts once its samples, the mdat after it, are all on disk); null if it has none.
     /// </summary>
-    /// <summary>Whether <paramref name="path"/> is an MP4 in fragments (it has a top-level moof): plain-MP4-only players can't read it.</summary>
-    public static bool IsFragmented(string path)
-    {
-        using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 12);
-        Span<byte> header = stackalloc byte[16];
-        long offset = 0;
-        while (offset + 8 <= f.Length)
-        {
-            f.Position = offset;
-            f.ReadExactly(header[..8]);
-            long size = BinaryPrimitives.ReadUInt32BigEndian(header);
-            if (Encoding.ASCII.GetString(header.Slice(4, 4)) == "moof") return true;
-            if (size == 1)
-            {
-                if (offset + 16 > f.Length) return false;
-                f.ReadExactly(header[8..16]);
-                size = (long)BinaryPrimitives.ReadUInt64BigEndian(header[8..]);
-            }
-            if (size < 8) return false; // 0 runs to the end of the file; anything else is damage
-            offset += size;
-        }
-        return false;
-    }
+    public static TimeSpan? Duration(string path) => Read(path).Duration;
 
-    public static TimeSpan? Duration(string path)
+    /// <summary>Whether <paramref name="path"/> is an MP4 in fragments (it has a top-level moof): plain-MP4-only players can't read it.</summary>
+    public static bool IsFragmented(string path) => Read(path).Fragmented;
+
+    /// <summary>One walk of the top-level boxes for both: the whole fragments' length, and whether there is a moof at all.</summary>
+    public static (TimeSpan? Duration, bool Fragmented) Read(string path)
     {
         using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16);
         var track = new Track();
         long total = 0, pending = 0;
         var fragments = 0;
+        var fragmented = false;
         var header = new byte[16];
         long offset = 0;
         while (offset + 8 <= f.Length)
@@ -65,9 +48,10 @@ internal static class Mp4Fragments
             }
             if (size < headerLength || offset + size > f.Length) break; // cut off: the box isn't whole
 
+            if (type == "moof") fragmented = true;
             if (type is "moov" or "moof")
             {
-                if (size > 16 << 20) return null; // no header of an audio file is this big
+                if (size > 16 << 20) return (null, fragmented); // no header of an audio file is this big
                 var body = new byte[size - headerLength];
                 f.ReadExactly(body);
                 if (type == "moov") ReadMovie(body, track);
@@ -81,7 +65,7 @@ internal static class Mp4Fragments
             }
             offset += size;
         }
-        return track.Timescale > 0 && fragments > 0 ? TimeSpan.FromSeconds((double)total / track.Timescale) : null;
+        return (track.Timescale > 0 && fragments > 0 ? TimeSpan.FromSeconds((double)total / track.Timescale) : null, fragmented);
     }
 
     private sealed class Track
