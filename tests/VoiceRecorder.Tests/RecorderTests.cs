@@ -1,0 +1,546 @@
+using VoiceRecorder.Capture;
+using VoiceRecorder.Devices;
+using VoiceRecorder.Encoders;
+using VoiceRecorder.Formats;
+using VoiceRecorder.Recording;
+
+namespace VoiceRecorder.Tests;
+
+/// <summary>An audio backend whose devices come and go, and whose streams fail, on cue.</summary>
+internal sealed class FakeBackend : IAudioBackend
+{
+    private List<InputOption> _inputs = [];
+
+    public IReadOnlyList<InputOption> Inputs => _inputs;
+
+    public event Action? InputsChanged;
+
+    public List<FakeStream> Opened { get; } = [];
+
+    public Exception? FailNextOpen { get; set; }
+
+    public FakeStream? Live => Opened.LastOrDefault(s => !s.Disposed);
+
+    public void SetInputs(params InputOption[] inputs)
+    {
+        _inputs = inputs.ToList();
+        InputsChanged?.Invoke();
+    }
+
+    public ICaptureStream Open(string deviceId, int sampleRate, int channels, CaptureMode mode, ICaptureSink sink)
+    {
+        if (FailNextOpen is { } e)
+        {
+            FailNextOpen = null;
+            throw e;
+        }
+        var option = _inputs.FirstOrDefault(o => o.Id == deviceId) ?? throw new CaptureDeviceLostException($"{deviceId} isn't connected.");
+        var stream = new FakeStream(option, channels, mode, sink);
+        Opened.Add(stream);
+        return stream;
+    }
+
+    public void Dispose() { }
+}
+
+internal sealed class FakeStream(InputOption device, int channels, CaptureMode mode, ICaptureSink sink) : ICaptureStream
+{
+    public string DeviceId => device.Id;
+
+    public string DeviceName => device.Name;
+
+    public CaptureMode EffectiveMode => mode;
+
+    public bool Disposed { get; private set; }
+
+    public void Push(int frames, float value = 0.25f)
+    {
+        if (Disposed) throw new InvalidOperationException("Pushing into a closed stream.");
+        sink.OnAudio(this, Enumerable.Repeat(value, frames * channels).ToArray());
+    }
+
+    public void End(Exception error) => sink.OnStreamEnded(this, error);
+
+    public void Lose() => End(new CaptureDeviceLostException($"{device.Name} was disconnected."));
+
+    public void Dispose() => Disposed = true;
+}
+
+/// <summary>An encoder that counts frames and can be told to fail.</summary>
+internal sealed class FakeEncoder(AudioFormatSpec spec, string path) : IPcmEncoder
+{
+    public string Path { get; } = path;
+
+    public long Frames;
+
+    public int FailAfterBuffers = int.MaxValue;
+
+    public bool Finished;
+
+    public bool Aborted;
+
+    public float LastSample;
+
+    private int _buffers;
+
+    public void Start() { }
+
+    public void Encode(ReadOnlySpan<float> interleaved)
+    {
+        if (++_buffers > FailAfterBuffers) throw new IOException("disk full");
+        Frames += interleaved.Length / spec.Channels;
+        LastSample = interleaved[^1];
+    }
+
+    public void Finish()
+    {
+        Finished = true;
+        File.WriteAllText(Path, $"{Frames}");
+    }
+
+    public void Abort()
+    {
+        Aborted = true;
+        File.Delete(Path);
+    }
+
+    public void Dispose() { }
+}
+
+public class RecorderTests : IDisposable
+{
+    private static readonly InputOption Mic = new("{mic}", "Microphone (USB Audio CODEC)", InputBus.Usb, 48000, 2, IsDefault: true);
+    private static readonly InputOption Webcam = new("{cam}", "Microphone (Webcam)", InputBus.Usb, 48000, 2);
+    private static readonly AudioFormatSpec Spec = new(AudioFormat.Wav, 48000, 1, 0, 16);
+
+    private readonly FakeBackend _backend = new();
+    private readonly Queue<Action> _posted = new();
+    private readonly TestAudio.TempDir _dir = new();
+    private readonly List<FakeEncoder> _encoders = [];
+    private readonly Recorder _recorder;
+    private readonly List<StopReport> _stops = [];
+    private readonly List<bool> _inputPauses = [];
+    private long _freeBytes = long.MaxValue;
+
+    public RecorderTests()
+    {
+        _backend.SetInputs(Mic, Webcam);
+        _recorder = new Recorder(_backend, (spec, path) =>
+        {
+            var e = new FakeEncoder(spec, path);
+            _encoders.Add(e);
+            return e;
+        }, a => { lock (_posted) _posted.Enqueue(a); }, _ => _freeBytes);
+        _recorder.Stopped += _stops.Add;
+        _recorder.InputPauseChanged += _inputPauses.Add;
+    }
+
+    public void Dispose()
+    {
+        _recorder.Dispose();
+        _dir.Dispose();
+    }
+
+    /// <summary>Runs posted work until <paramref name="until"/> holds (or everything posted has run).</summary>
+    private void Pump(Func<bool>? until = null, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (true)
+        {
+            Action? next = null;
+            lock (_posted) if (_posted.Count > 0) next = _posted.Dequeue();
+            if (next is not null)
+            {
+                next();
+                continue;
+            }
+            if (until is null || until()) return;
+            if (Environment.TickCount64 > deadline) throw new TimeoutException("Condition never held.");
+            Thread.Sleep(5);
+        }
+    }
+
+    private void WaitForFrames(long frames) => Pump(() => _encoders.Last().Frames >= frames);
+
+    private string Start(InputSelection? input = null)
+    {
+        if (input is { } i) _recorder.Input = i;
+        var path = _dir.File($"take{_encoders.Count}.wav");
+        File.WriteAllText(path, "");
+        _recorder.StartRecording(Spec, path);
+        return path;
+    }
+
+    private StopReport Stop()
+    {
+        var task = _recorder.StopAsync();
+        Pump(() => task.IsCompleted);
+        return task.Result;
+    }
+
+    [Fact]
+    public void Records_what_is_captured_and_finishes_the_file()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+        _backend.Live.Push(4800);
+        _backend.Live.Push(4800);
+        WaitForFrames(9600);
+        Assert.Equal(0.2, _recorder.Elapsed.TotalSeconds, 3);
+
+        var report = Stop();
+        Assert.Equal(path, report.File);
+        Assert.Null(report.Error);
+        Assert.Equal(0.2, report.Duration.TotalSeconds, 3);
+        Assert.True(_encoders.Single().Finished);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+        Assert.All(_backend.Opened, s => Assert.True(s.Disposed));
+    }
+
+    [Fact]
+    public void A_missing_chosen_input_refuses_to_start_and_opens_nothing()
+    {
+        _backend.SetInputs(Webcam);
+        Pump();
+        _recorder.Input = InputSelection.Of(Mic);
+        var path = _dir.File("x.wav");
+        Assert.Throws<InputUnavailableException>(() => _recorder.StartRecording(Spec, path));
+        Assert.Empty(_backend.Opened);
+        Assert.Empty(_encoders);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+
+    [Fact]
+    public void Unplugging_the_chosen_input_pauses_and_replugging_resumes_into_the_same_file()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(4800);
+        WaitForFrames(4800);
+
+        // Windows kills the stream, then the device list catches up.
+        var first = _backend.Live;
+        _backend.SetInputs(Webcam); // the stale list is gone by the time the loss is handled
+        first.Lose();
+        Pump();
+        Assert.True(_recorder.IsPaused);
+        Assert.True(_recorder.PausedForInput);
+        Assert.Null(_backend.Live); // nothing captures from the webcam in the mic's place
+        Assert.Equal([true], _inputPauses);
+
+        _backend.SetInputs(Webcam, Mic);
+        Pump();
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+        Assert.Equal([true, false], _inputPauses);
+        _backend.Live.Push(4800);
+        WaitForFrames(9600);
+        Assert.Single(_encoders); // one file throughout
+        Assert.Equal(0.2, Stop().Duration.TotalSeconds, 3);
+    }
+
+    [Fact]
+    public void A_device_list_change_alone_also_pauses()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.True(_recorder.PausedForInput);
+    }
+
+    [Fact]
+    public void The_same_device_back_on_another_port_resumes()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.SetInputs(Webcam);
+        Pump();
+        var moved = Mic with { Id = "{mic-port-2}" };
+        _backend.SetInputs(Webcam, moved);
+        Pump();
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(moved.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void A_pause_the_user_made_survives_an_unplug_and_replug()
+    {
+        Start(InputSelection.Of(Mic));
+        _recorder.Pause();
+        Assert.Null(_backend.Live); // the input is released while paused
+        _backend.SetInputs(Webcam);
+        Pump();
+        _backend.SetInputs(Webcam, Mic);
+        Pump();
+        Assert.True(_recorder.IsPaused);
+        Assert.False(_recorder.PausedForInput);
+        Assert.Empty(_inputPauses);
+        Assert.True(_recorder.Resume());
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void Resume_while_the_input_is_missing_waits_for_it()
+    {
+        Start(InputSelection.Of(Mic));
+        _recorder.Pause();
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.False(_recorder.Resume());
+        Assert.True(_recorder.PausedForInput);
+        _backend.SetInputs(Webcam, Mic);
+        Pump();
+        Assert.False(_recorder.IsPaused); // the resume the user asked for, finished by the reconnect
+    }
+
+    [Fact]
+    public void Choosing_another_input_while_waiting_resumes_on_it()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.SetInputs(Webcam);
+        Pump();
+        _recorder.Input = InputSelection.Of(Webcam);
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(Webcam.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void Switching_input_mid_recording_moves_capture_without_a_new_file()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        _recorder.Input = InputSelection.Of(Webcam);
+        Assert.Equal(Webcam.Id, _backend.Live!.DeviceId);
+        Assert.Equal(2, _backend.Opened.Count);
+        Assert.True(_backend.Opened[0].Disposed);
+        _backend.Live.Push(480);
+        WaitForFrames(960);
+        Assert.Single(_encoders);
+    }
+
+    [Fact]
+    public void Automatic_follows_a_new_windows_default_without_pausing()
+    {
+        Start(InputSelection.Automatic);
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+        _backend.SetInputs(Mic with { IsDefault = false }, Webcam with { IsDefault = true });
+        Pump();
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(Webcam.Id, _backend.Live!.DeviceId);
+        Assert.Empty(_inputPauses);
+    }
+
+    [Fact]
+    public void Automatic_with_every_device_gone_pauses_until_one_appears()
+    {
+        Start(InputSelection.Automatic);
+        _backend.SetInputs();
+        Pump();
+        Assert.True(_recorder.PausedForInput);
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(Webcam.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void A_reconfigured_device_that_is_still_attached_is_reopened_at_once()
+    {
+        Start(InputSelection.Of(Mic));
+        _backend.Live!.Lose(); // e.g. its format changed in Sound settings
+        Pump();
+        Assert.False(_recorder.IsPaused);
+        Assert.Equal(2, _backend.Opened.Count);
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void A_device_that_keeps_dropping_out_pauses_instead_of_looping()
+    {
+        Start(InputSelection.Of(Mic));
+        for (var i = 0; i < 3; i++)
+        {
+            _backend.Live!.Lose();
+            Pump();
+        }
+        Assert.True(_recorder.PausedForInput);
+        Assert.NotNull(_recorder.InputProblem);
+        Assert.Null(_backend.Live);
+    }
+
+    [Fact]
+    public void A_capture_error_partway_stops_and_keeps_the_take()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(4800);
+        WaitForFrames(4800);
+        _backend.Live.End(new InvalidOperationException("read error"));
+        Pump(() => _stops.Count == 1);
+        Assert.Equal(path, _stops[0].File);
+        Assert.Equal("read error", _stops[0].Error);
+        Assert.True(_encoders[0].Finished);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+
+    [Fact]
+    public void A_capture_error_before_any_audio_leaves_no_file()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.End(new InvalidOperationException("broken"));
+        Pump(() => _stops.Count == 1);
+        Assert.Null(_stops[0].File);
+        Assert.Equal("broken", _stops[0].Error);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void An_encoder_failure_stops_and_keeps_what_was_written()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _encoders[0].FailAfterBuffers = 2;
+        for (var i = 0; i < 4; i++) _backend.Live!.Push(480);
+        Pump(() => _stops.Count == 1);
+        Assert.Contains("disk full", _stops[0].Error);
+        Assert.Equal(path, _stops[0].File);
+        Assert.Equal(960, _encoders[0].Frames);
+    }
+
+    [Fact]
+    public void Low_disk_space_stops_and_keeps_the_file()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        _freeBytes = 10 * 1024 * 1024;
+        Pump(() => _stops.Count == 1, timeoutMs: 6000); // the check runs every 2 s
+        Assert.Equal(path, _stops[0].File);
+        Assert.Contains("almost full", _stops[0].Error);
+    }
+
+    [Fact]
+    public void Gain_applies_live_and_clipping_is_counted()
+    {
+        Start(InputSelection.Of(Mic));
+        _recorder.GainDb = 6;
+        _backend.Live!.Push(480, 0.25f);
+        WaitForFrames(480);
+        Assert.Equal(0.25f * 1.995f, _encoders[0].LastSample, 2);
+        Assert.Equal(0, _recorder.ClippedSamples);
+
+        _recorder.GainDb = 24;
+        _backend.Live.Push(480, 0.25f);
+        WaitForFrames(960);
+        Assert.Equal(1f, _encoders[0].LastSample);
+        Assert.True(_recorder.IsClipping);
+        Assert.Equal(480, Stop().ClippedSamples);
+    }
+
+    [Fact]
+    public void Monitoring_meters_without_writing_and_gives_way_to_recording()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        Assert.Equal(RecorderState.Monitoring, _recorder.State);
+        _backend.Live!.Push(4800, 0.5f);
+        Pump(() => _recorder.TakePeaks() is [> 0.4f]);
+        Assert.Empty(_encoders);
+
+        var monitor = _backend.Live;
+        Start();
+        Assert.True(monitor.Disposed);
+        Assert.Equal(RecorderState.Recording, _recorder.State);
+        Assert.Single(_encoders);
+    }
+
+    [Fact]
+    public void Monitoring_waits_for_a_missing_input()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _recorder.StartMonitoring(48000, 1);
+        _backend.SetInputs(Webcam);
+        Pump();
+        Assert.True(_recorder.MonitorWaitingForInput);
+        _backend.SetInputs(Webcam, Mic);
+        Pump();
+        Assert.False(_recorder.MonitorWaitingForInput);
+        Assert.Equal(Mic.Id, _backend.Live!.DeviceId);
+    }
+
+    [Fact]
+    public void A_failed_open_at_start_discards_the_reserved_file()
+    {
+        _recorder.Input = InputSelection.Of(Mic);
+        _backend.FailNextOpen = new MicrophoneAccessDeniedException();
+        var path = _dir.File("denied.wav");
+        File.WriteAllText(path, "");
+        Assert.Throws<MicrophoneAccessDeniedException>(() => _recorder.StartRecording(Spec, path));
+        Assert.True(_encoders[0].Aborted);
+        Assert.False(File.Exists(path));
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+
+    [Fact]
+    public void Stop_now_finishes_synchronously()
+    {
+        var path = Start(InputSelection.Of(Mic));
+        _backend.Live!.Push(480);
+        WaitForFrames(480);
+        var report = _recorder.StopNow();
+        Assert.Equal(path, report!.File);
+        Assert.True(_encoders[0].Finished);
+        Assert.Equal(RecorderState.Idle, _recorder.State);
+    }
+}
+
+/// <summary>
+/// The recorder is driven from the UI's STA thread, while audio is encoded on an MTA thread.
+/// Media Foundation's sink writer can't be marshalled between them, so every call into an encoder
+/// must happen on the engine's own thread, start and finish included.
+/// </summary>
+public class RecorderApartmentTests
+{
+    [Fact]
+    public void A_take_started_from_an_sta_thread_encodes_aac()
+    {
+        using var dir = new TestAudio.TempDir();
+        StopReport? report = null;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var backend = new FakeBackend();
+                backend.SetInputs(new InputOption("{mic}", "Mic", InputBus.Usb, 48000, 1, IsDefault: true));
+                var posted = new Queue<Action>();
+                using var recorder = new Recorder(backend, Takes.Create, a => { lock (posted) posted.Enqueue(a); });
+                var catalog = EncoderCatalog.Probe();
+                var spec = catalog.For(AudioFormat.M4a).Resolve(new AudioFormatSpec(AudioFormat.M4a, 48000, 1, 128));
+                var path = Path.Combine(dir.Path, "sta.m4a");
+                recorder.StartRecording(spec, path);
+                for (var i = 0; i < 50; i++) backend.Live!.Push(960, 0.2f); // 1 s
+                var task = recorder.StopAsync();
+                var deadline = Environment.TickCount64 + 10000;
+                while (!task.IsCompleted && Environment.TickCount64 < deadline)
+                {
+                    Action? next = null;
+                    lock (posted) if (posted.Count > 0) next = posted.Dequeue();
+                    if (next is null) Thread.Sleep(5); else next();
+                }
+                report = task.Result;
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+        Assert.NotNull(report);
+        Assert.Null(report.Error);
+        Assert.NotNull(report.File);
+        using var reader = new NAudio.Wave.MediaFoundationReader(report.File);
+        Assert.InRange(reader.TotalTime.TotalSeconds, 0.95, 1.2);
+    }
+}

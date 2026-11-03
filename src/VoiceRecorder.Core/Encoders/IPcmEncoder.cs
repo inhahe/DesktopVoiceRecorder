@@ -1,0 +1,68 @@
+using VoiceRecorder.Formats;
+
+namespace VoiceRecorder.Encoders;
+
+/// <summary>
+/// A sink that takes interleaved float samples and writes one file in some container and codec.
+/// All calls come from one thread (the recording's processing thread).
+/// </summary>
+public interface IPcmEncoder : IDisposable
+{
+    /// <summary>The file being written.</summary>
+    string Path { get; }
+
+    /// <summary>Opens the file and the codec. Throws on failure.</summary>
+    void Start();
+
+    /// <summary>
+    /// Encodes one buffer of interleaved samples in [-1, 1] (whole frames at the spec's rate and
+    /// channel count).
+    /// </summary>
+    void Encode(ReadOnlySpan<float> interleaved);
+
+    /// <summary>Flushes and finalises the file. A second call does nothing.</summary>
+    void Finish();
+
+    /// <summary>Best-effort stop that deletes the output. Only for a take with nothing worth keeping; see <see cref="Takes.End"/>.</summary>
+    void Abort();
+}
+
+/// <summary>Creates the encoder for a spec.</summary>
+public delegate IPcmEncoder EncoderFactory(AudioFormatSpec spec, string path);
+
+public static class Takes
+{
+    /// <summary>
+    /// Ends a take on <paramref name="encoder"/>. Whatever was captured is finalised even when
+    /// capture broke partway, so an error costs the rest of the recording rather than all of it.
+    /// Only a take that failed before capturing anything is discarded, since there is nothing in it
+    /// to keep.
+    /// </summary>
+    /// <returns>
+    /// The error to report: the capture <paramref name="failure"/> if there was one, otherwise any
+    /// failure to finalise. A failure to finalise never deletes the file: a part-written file can
+    /// still be repaired, and a deleted one can't.
+    /// </returns>
+    public static Exception? End(IPcmEncoder encoder, Exception? failure, long capturedFrames)
+    {
+        try
+        {
+            if (failure is null || capturedFrames > 0) encoder.Finish();
+            else encoder.Abort();
+        }
+        catch (Exception e)
+        {
+            return failure ?? e;
+        }
+        return failure;
+    }
+
+    /// <summary>The encoder this app uses for each format.</summary>
+    public static IPcmEncoder Create(AudioFormatSpec spec, string path) => spec.Format switch
+    {
+        AudioFormat.Wav => new WavEncoder(spec, path),
+        AudioFormat.Opus => new OggOpusEncoder(spec, path),
+        AudioFormat.M4a or AudioFormat.Wma => new MediaFoundationEncoder(spec, path),
+        _ => throw new ArgumentOutOfRangeException(nameof(spec)),
+    };
+}

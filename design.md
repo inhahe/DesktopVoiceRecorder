@@ -1,0 +1,288 @@
+# Voice Recorder (Windows) — design
+
+Internal design notes. `README.md` is the user-facing document; this file records how the pieces
+fit together and why. Keep both current when features change. The Android app this one mirrors
+(`../mobile voice recorder`) has its own `design.md`; where the two share a rule, the reasoning is
+repeated here only as far as Windows changes it.
+
+## Component map
+
+```
+MainWindow ──binds──> MainViewModel ──owns──> Recorder ──owns──> CaptureEngine (one per take)
+  │                     │   │                    │                 ├─> Gain, LevelMeter, SpectrumAnalyzer
+  │                     │   │                    │                 └─> IPcmEncoder (Wav | OggOpus | MediaFoundation)
+  │                     │   │                    └─> IAudioBackend (WasapiBackend) ──> ICaptureStream (one per open)
+  │                     │   ├─> SetupViewModel      (the next-recording panel)
+  │                     │   └─> RecordingsViewModel (the recordings list, FileSystemWatcher)
+  ├─ SpectrumView / LevelMeterView  (pull from Recorder every frame)
+  ├─ SettingsWindow ──> SettingsViewModel (working copy, applied on OK)
+  └─ FirstRunWindow, TextPromptWindow, AboutWindow
+                     all persisted state ──> AppSettings (SettingsStore: JSON)
+```
+
+- **Two projects.** `VoiceRecorder.Core` holds everything that isn't UI and is what the tests
+  exercise; `VoiceRecorder` (WPF) only presents it. Pure rules (`InputDevices`, `FileNaming`,
+  `FormatCapabilities`, `Gain`, the analyzer) have no Windows dependencies at all.
+- **The Recorder is the service.** It plays the part of the Android app's `RecordingService`: it
+  owns the take, the input rules and the end of a take. There is no separate process or service:
+  closing the window asks before stopping, and Windows logging off stops and saves.
+- **Settings is the only persistence.** `AppSettings` is plain data in
+  `%APPDATA%\VoiceRecorder\settings.json`, saved through a temporary file and a move so a crash
+  mid-save leaves the old file. Getters that feed the recorder normalise (`DefaultSpec`,
+  `ClampedGainDb`), so a hand-edited or old file can't reach it out of range.
+
+## Threads
+
+| Thread | Does | Talks to the rest by |
+|---|---|---|
+| UI (STA) | Everything in `Recorder` and the view models | — |
+| `wasapi-capture` (one per open stream, MTA) | Waits on WASAPI's event, copies each packet out | `ICaptureSink.OnAudio` → the engine's queue |
+| `capture-processing` (one per engine, MTA) | Starts the encoder; gain, clip count, meters, encode; ends the take | Volatile counters; failures posted to the UI |
+| `finish-take` (per stop) | Waits for the engine to drain and finalise | Posts the `StopReport` to the UI |
+| Thread pool | Device enumeration and probes, notification callbacks, recording lengths | `InputsChanged`, posted to the UI |
+
+- **The Recorder is single-threaded by contract.** Every public member runs on the UI thread, and
+  everything from elsewhere arrives through the `post` delegate (`Dispatcher.BeginInvoke`) before it
+  touches state. So no state in `Recorder` is locked. Tests pass a queue they pump themselves.
+- **Every encoder call happens on the processing thread.** Start, encode, finish and abort. Media
+  Foundation's sink writer belongs to the apartment that created it and can't be marshalled out of
+  it; started on the UI's STA thread and fed from the MTA processing thread, it failed its first
+  `WriteSample` with E_NOINTERFACE. `RecorderApartmentTests` drives a take from an STA thread to
+  keep it that way. The engine's constructor waits for the encoder to start and rethrows its error,
+  so `StartRecording` still fails synchronously.
+- **Capture threads never block on the disk.** They copy each packet into a pooled buffer and queue
+  it; a slow disk or encoder only grows the queue. Gain is applied on the processing thread before
+  the meters or the encoder see the samples, so all three describe the same signal.
+- **COM objects live on MTA threads.** `WasapiBackend` creates its enumerator and notification
+  client on the thread pool and each stream opens its device on its own thread, so no Core Audio
+  call is marshalled through the UI thread's message loop.
+
+## Recording start flow
+
+1. **Record** (`MainViewModel.Record`): the name must validate (`FileNaming.Validate`, which also
+   refuses Windows' reserved names and a trailing dot); then the input gate: if the chosen input
+   isn't attached, the "Input not connected" banner goes up instead (see *A missing input asks*).
+2. `Begin` reserves the file: `FileNaming.ReserveUniqueFile` *creates* the first free `name.ext`,
+   `name_2.ext`, … with `CreateNew`. Creating rather than checking is what makes "never overwrites"
+   hold against a file appearing between the check and the open.
+3. `Recorder.StartRecording` resolves the input again, builds the engine (which starts the encoder
+   on its thread, overwriting the reserved empty file) and opens the capture stream. Any failure
+   discards the take and deletes the reserved file.
+4. Only once that succeeded is the typed base name remembered (`AppSettings.RememberBaseName`), and
+   the panel locks into "This recording".
+
+## The next-recording panel
+
+The Android app asked for the name and per-recording format in a dialog before every take. On a
+desktop the same choices sit in the window beside the recorder (`SetupViewModel`), so they are
+visible while recording and between takes.
+
+- **Sticky, with the defaults one click away.** The panel starts from the defaults and keeps what
+  you set for further takes, which is what several takes in a row want. "Reset to defaults" and
+  "Make these the defaults" appear only when it differs from them. A Settings change moves a panel
+  that was still showing the old defaults; one you had changed keeps its choices, made valid again.
+- **Locked while recording.** It then describes the take in progress ("This recording", "Recording
+  to …") rather than the next one, and unlocks with the next starting name when the take ends.
+- **Lists before values.** When the spec changes, the rate and bitrate lists are raised before the
+  selected values, because a ComboBox looks a new value up in its current list.
+
+## Filename model
+
+As in the Android app: the *pattern* makes a fresh timestamp name; the *base name* is what was
+typed or picked, and what the history remembers (`MergeRecent`, case-insensitive, newest first,
+twelve kept); the *on-disk name* adds `_2`, `_3`, … until free. The pattern is a .NET custom
+date/time format, which reads the Android app's `SimpleDateFormat` default identically. A
+one-character pattern is escaped, since .NET would read it as a standard format ("d" =
+"11/2/2026"). A pattern that makes an invalid name is refused in Settings and ignored if stored.
+
+## Formats and what each accepts
+
+`FormatCapabilities` is the set of whole `(rate, channels, bitrate)` combinations an encoder
+accepts; rate and bitrate lists are derived from it. Combinations, not independent lists, because
+Windows' WMA encoder offers each bitrate only at some rates and channel counts.
+`FormatCapabilities.Resolve` snaps a wanted spec onto it (channels, then rate, then bitrate) and is
+applied wherever a spec can enter a recording: a format change in the panel, the defaults in
+Settings, and the defaults as loaded.
+
+| Format | Written by | Accepted modes |
+|---|---|---|
+| WAV | `WavEncoder` | Every candidate rate (8–192 kHz), mono/stereo, 16- or 24-bit. The capture stream converts to any rate. |
+| Opus | `OggOpusEncoder` (Concentus) | 8/12/16/24/48 kHz, the only rates Opus encodes; any offered bitrate. |
+| M4A | `MediaFoundationEncoder` | Enumerated from Windows' AAC encoder, filtered. |
+| WMA | `MediaFoundationEncoder` | Enumerated from Windows' WMA encoder, filtered. |
+
+**The enumeration is filtered, because the encoders list more than a recorder should**
+(`MediaFoundationTypes.IsOffered`). Windows 11's AAC encoder enumerates 279 types, among them ADTS
+payloads (for `.aac` streams, not MP4), 6-channel ones, and HE-AAC and HE-AAC v2 at low bitrates.
+Encoding every enumerated type and reading the file back (`Every_enumerated_mode_encodes`) showed
+the HE-AAC files play through Windows' own decoder at half their rate, without the high band, and
+HE-AAC v2 as mono. So M4A offers raw-payload AAC-LC only (profile levels 0x28–0x2B). The WMA
+encoder also lists a quality-based VBR type whose nominal 16 bytes/s says nothing about its size;
+WMA offers constant-bitrate types only. That test runs every offered mode, so a future encoder
+whose claims don't hold fails it.
+
+**The output type is the encoder's own.** `FindOutputType` re-enumerates at start and passes the
+enumerated `IMFMediaType` to the sink writer as it comes: WMA types carry codec private data a
+hand-built type would lack. Input is 16-bit PCM at the same rate and channels; neither encoder
+resamples, which is why the capture stream delivers the recording's rate.
+
+## Capture
+
+`WasapiCaptureStream` opens the device in shared mode with `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`
+and asks for 32-bit float at exactly the recording's rate and channel count. Windows' engine does
+the resampling and channel mixing, so every device, whatever its own format, feeds the engine the
+same thing, and a stream can be replaced mid-take (another input, a reconnect) without the encoder
+noticing.
+
+- **Processing modes** (`CaptureMode`): Standard opens with no client properties; Voice sets the
+  Communications category (Windows then applies its communications-mode effects, such as echo
+  cancellation and Voice Clarity, where the driver or OS has them); Raw sets
+  `AUDCLNT_STREAMOPTIONS_RAW`, but only on a device whose property store declares raw support.
+  Elsewhere it opens as Standard and `EffectiveMode` says so, which the window reports. A take
+  keeps the mode it started with (`RequestedMode`).
+- **Errors are sorted into three kinds** (`WasapiCaptureStream.Translate`): a lost device
+  (invalidated, not found, service restarting, or no data for 3 s) becomes
+  `CaptureDeviceLostException`, which the recorder treats as the input going; E_ACCESSDENIED
+  becomes `MicrophoneAccessDeniedException`; anything else ends the take as a capture failure.
+- **Silent packets** (`AUDCLNT_BUFFERFLAGS_SILENT`) are delivered as zeros: their buffer contents
+  are undefined.
+
+## Input device selection
+
+- **Persist the endpoint ID and the name.** `InputSelection` keeps both. `InputDevices.Match`
+  tries the exact endpoint, then the same friendly name: the same USB device on another port gets a
+  new endpoint ID. It never matches a different device; the Android app's "any device of the same
+  type" fallback is not carried over, since on a PC with two USB mics it would swap one for the other.
+- **Automatic follows Windows' default.** `Effective` gives the default device for Automatic, the
+  matched one otherwise. Under Automatic, the recorder moves capture to a new default as soon as
+  Windows changes it (the Android app's "whatever the platform picks"), and pauses only when there
+  is no capture device at all.
+- **The device list is a snapshot.** `WasapiBackend` rebuilds it on the thread pool 150 ms after
+  the last of a burst of notifications (added, removed, state, default, property — the last covers a
+  new Default Format in Sound settings), and only announces a list that differs. Reading `Inputs`
+  costs nothing, which matters because the UI reads it on every refresh.
+- **Each device is probed once per format.** Besides the mix format, `ProbeNative` asks the driver
+  which rates and channel counts it accepts in exclusive mode (`IsFormatSupported` only asks; it
+  opens nothing), cached per endpoint and mix format. That is where "this mic is mono" and "its
+  hardware can run at 96 kHz" come from.
+
+### A missing input asks; it never falls back
+
+The Android app's rule, applied the same way: a chosen input that isn't attached stops and asks at
+every point where a recording can begin or carry on.
+
+- **Windows doesn't re-route a stream opened on a device**; when the device goes, the stream dies
+  with AUDCLNT_E_DEVICE_INVALIDATED. So the danger isn't a silent switch, but deciding what happens
+  next, and the answer is to pause.
+- **Before recording: the banner.** `Record` checks first, and `StartRecording` throws
+  `InputUnavailableException` as the last line of defence. The banner lists what is attached, plus
+  Automatic. Choosing one carries on with the Record that was interrupted, as does plugging the
+  missing device back in (`SyncPrompt`), or choosing an input in the main selector.
+- **Mid-recording: pause, don't switch.** `Recorder.SyncInput` applies `InputDevices.StepFor`
+  after every device change and selection change; the table is the Android app's:
+
+  | State | Input attached? | Step |
+  |---|---|---|
+  | capturing | no | **pause**, and set `PausedForInput` |
+  | paused (either kind) | no | keep |
+  | paused for the input | yes (back, or another chosen) | **resume** |
+  | paused by the user | yes | keep — a reconnect never ends the user's pause |
+  | capturing | yes | keep, moving capture if the device it should come from changed |
+
+- **A dead stream is reopened if its device is still there.** A stream can die with the device
+  still listed: the notification hasn't been processed yet, or the device was reconfigured (a new
+  format in Sound settings invalidates every stream on it). `OnStreamEnded` reopens at once in that
+  case, and pauses only if the reopen fails. A device that drops its stream three times within 10 s
+  of reopening is treated as gone, so a flaky device pauses and asks instead of looping.
+- **Resume asks as well.** `Resume` returns false while the input is missing and turns the pause
+  into one that waits for it, so the banner appears and a reconnect finishes the resume.
+- **The banner mirrors the recorder.** It is up exactly while `PausedForInput` is set, unless the
+  user chose "Stay paused"; pressing Resume raises it again. When the window isn't in front, its
+  taskbar button flashes and Windows' alert sound plays, and the taskbar badge turns to a warning.
+- **Monitoring follows the same rules,** but simply waits for a missing input, since there is no
+  take to pause.
+
+### Sample-rate advice
+
+Shared-mode capture always runs at the device's mix rate (its Default Format in Sound settings);
+every other rate is converted from it. So the advice compares the requested rate with the mix rate
+(`InputDevices.RateAdviceFor`, `DownsampleFrom`):
+
+| Requested | Shown | Why |
+|---|---|---|
+| = the device's rate | nothing | |
+| above it | red warning + "Record at … instead" | Upsampling: a bigger file with nothing more in it. |
+| at least 75% of it (44.1 on 48, 88.2 on 96) | red warning + fix | A resample for almost no saving: the Android app's motivating case, the 44.1 kHz default on a 48 kHz USB mic. |
+| below 75% of it | grey note | A deliberate size trade (16 kHz for speech): stated, not warned about. |
+
+The two are mutually exclusive by construction, and a test asserts it over every candidate rate.
+The fix is only offered when the format can encode the device's rate. When the hardware itself
+accepts the requested rate in exclusive mode, the warning says so and links to Sound settings,
+which is the way to real 96 kHz: raise the device's format there and the warning goes away. The
+Android app inferred the device's rate from the top of its declared list; Windows reports the rate
+it runs at, so here it is read, not guessed.
+
+## Gain, clipping and meters
+
+- `Gain.Apply` scales, clamps to [-1, 1] and counts samples at or beyond 32767/32768. That
+  threshold catches a converter at its own ceiling too, so the CLIP light works at 0 dB, where the
+  Android app's only counted what gain pushed over.
+- The CLIP light holds for 1.2 s after the last clipped buffer; the total goes into the "Saved"
+  message.
+- `LevelMeter` accumulates each channel's peak on the processing thread; the meter control takes the
+  peaks once per frame, so no peak between frames is missed. Bars rise at once and fall at 26 dB/s,
+  with a 1.5 s peak hold.
+- `SpectrumAnalyzer`: 2048-point Hann-windowed FFT, 48 log-spaced bands from bin 2, at most one
+  FFT per 512 frames, 70 dB range. Smoothing is `max(new, old × 0.85)`. The Android app's
+  `new > old ? new : old × decay` dropped a steady tone by a whole decay step whenever a frame read
+  a hair lower; a test of a full-scale tone caught it here.
+- Both meter controls pull from the recorder on `CompositionTarget.Rendering`, and only while there
+  is something to draw: when capture stops they ease to zero and unhook.
+
+## A take keeps what it captured
+
+- **Every take ends through `Takes.End`**, on the processing thread, after the queue drains:
+  whatever was captured is finalised, error or not; only a take that failed before capturing
+  anything is discarded. A failure to finalise never deletes the file. Same rule as the Android app.
+- **What ends a take early:** a capture failure that isn't a lost device, an encoder failure (disk
+  full, drive removed), the drive falling below 64 MB free (checked every 2 s, so the file can still
+  be finished), Windows ending the session (`OnSessionEnding` → `StopNow`, synchronous), the app
+  exiting, or an unhandled exception that will end the process. Each reports what was kept.
+- **The finishing thread is a foreground thread,** so the process can't exit with a take half
+  finalised.
+- **WAV survives being cut off.** The header is complete from the start with its sizes marked
+  unknown (0xFFFFFFFF, read by ffmpeg and libsndfile as "to the end of the file") and is rewritten
+  with the true sizes about once a second, with the file flushed each time; a reader that trusts the
+  sizes then loses at most the last second. A `JUNK` chunk reserves room for `ds64`, so a file past
+  4 GB is rewritten as RF64 in place, header length unchanged. An odd-sized data chunk gets its pad
+  byte.
+- **Opus survives too:** a page roughly every second; ffmpeg reads an unfinished stream up to its
+  last page. `Finish` pushes the encoder's lookahead out with silence and sets the final granule to
+  the exact captured length, so decoders trim the padding (ffmpeg decodes a 48 kHz take to the exact
+  sample count).
+- **M4A doesn't**: its index is written at the end. See `known-issues.md`.
+
+## The recordings list
+
+`RecordingsViewModel` lists the save folder's audio files, watches it with a `FileSystemWatcher`
+(debounced 300 ms), and keeps unchanged items so the selection survives a refresh. Lengths are read
+in the background (`RecordingInfo`: WAV and Ogg Opus parsed directly, everything else through Media
+Foundation) and cached by path, size and time. The file being recorded shows "Recording…" and isn't
+probed. Delete goes to the Recycle Bin (`SHFileOperation` with `FOF_ALLOWUNDO`).
+
+## Testing
+
+`tests/VoiceRecorder.Tests` (xUnit, `dotnet test`):
+
+| Tests | Cover |
+|---|---|
+| `EncoderTests` | Every encoder end to end: WAV headers (16/24-bit, unfinished, RF64, pad byte), Opus pages, CRC, granules and a full decode, AAC and WMA read back through Media Foundation, and every offered AAC/WMA mode encoded and read back. |
+| `RecordingInfoTests` | Reading lengths, including an unfinished WAV. |
+| `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, failures keeping the take, low disk, gain and clipping, monitoring. |
+| `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
+| `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection. |
+| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer and FFT, the level meter. |
+
+The fake backend and fake encoder make the recorder's rules testable without hardware; the
+encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be
+covered without hardware (a real USB mic unplugged mid-take) is listed in `known-issues.md`.

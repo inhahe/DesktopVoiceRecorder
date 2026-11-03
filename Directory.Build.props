@@ -1,0 +1,25 @@
+<Project>
+
+  <!--
+    Shared by every project in the repository. <Version> is the single source of
+    truth for the app's version: the assembly, the window's About text and the
+    release tag all come from it. Bump it with every change (see CLAUDE.md).
+  -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Product>Voice Recorder</Product>
+    <Company>Lithic</Company>
+    <Copyright>MIT License</Copyright>
+
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- A restore that cannot get the versions asked for stops instead of building something else. -->
+    <WarningsAsErrors>$(WarningsAsErrors);NU1603;nullable</WarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

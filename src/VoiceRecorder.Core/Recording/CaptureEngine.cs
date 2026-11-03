@@ -1,0 +1,218 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
+using VoiceRecorder.Audio;
+using VoiceRecorder.Capture;
+using VoiceRecorder.Encoders;
+
+namespace VoiceRecorder.Recording;
+
+/// <summary>
+/// What every captured buffer goes through, on a processing thread of its own: gain, clip counting,
+/// the level meter and spectrum analyzer, and the encoder.
+/// </summary>
+/// <remarks>
+/// <para>Capture threads only copy each buffer into a queue, so a slow disk or a slow encoder never
+/// holds up WASAPI's buffer; the queue simply grows until it catches up. Gain is applied before
+/// anything else sees the samples, so the file, the meters and the CLIP light describe the same
+/// signal.</para>
+/// <para>Every call into the encoder happens on the processing thread: starting it, encoding, and
+/// finishing or discarding the take. Media Foundation's sink writer belongs to the apartment that
+/// created it and can't be marshalled out of it, and the recorder itself is driven from the UI's
+/// STA thread, so an encoder started there and fed here fails.</para>
+/// <para>One engine lives for one recording (or one monitoring session) and outlives the capture
+/// streams that feed it: pausing, switching inputs and reconnecting a device each replace the
+/// stream, never the engine, so the file carries on.</para>
+/// </remarks>
+internal sealed class CaptureEngine : ICaptureSink, IDisposable
+{
+    private readonly BlockingCollection<(float[] Buffer, int Length)> _queue = new();
+    private readonly Thread _thread;
+    private readonly IPcmEncoder? _encoder;
+    private readonly SpectrumAnalyzer _analyzer;
+    private readonly LevelMeter _meter;
+    private readonly Action<ICaptureStream, Exception> _onStreamEnded;
+    private readonly Action<Exception> _onEncoderFailed;
+    private readonly ManualResetEventSlim _started = new();
+    private volatile float _gain = 1f;
+    private long _frames;
+    private long _clipped;
+    private long _lastClipTicks;
+    private Exception? _startError;
+    private Exception? _failure;
+    private Exception? _captureFailure;
+    private Exception? _result;
+    private volatile bool _discard;
+    private bool _completed;
+
+    /// <summary>Starts the processing thread and, on it, the encoder. Throws what the encoder's start threw.</summary>
+    /// <param name="channels">Channels per frame of every buffer that will arrive.</param>
+    /// <param name="encoder">Encoder for the processed audio, not yet started; null for monitoring.</param>
+    /// <param name="onStreamEnded">A capture stream feeding this engine stopped by itself (any thread).</param>
+    /// <param name="onEncoderFailed">The encoder threw; nothing more will be written (processing thread).</param>
+    public CaptureEngine(int channels, IPcmEncoder? encoder, SpectrumAnalyzer analyzer, LevelMeter meter,
+        Action<ICaptureStream, Exception> onStreamEnded, Action<Exception> onEncoderFailed)
+    {
+        Channels = channels;
+        _encoder = encoder;
+        _analyzer = analyzer;
+        _meter = meter;
+        _onStreamEnded = onStreamEnded;
+        _onEncoderFailed = onEncoderFailed;
+        _analyzer.Reset();
+        _meter.Reset();
+        _thread = new Thread(Run) { Name = "capture-processing", IsBackground = true, Priority = ThreadPriority.AboveNormal };
+        _thread.SetApartmentState(ApartmentState.MTA);
+        _thread.Start();
+        _started.Wait();
+        if (_startError is { } error)
+        {
+            _thread.Join();
+            _completed = true;
+            ExceptionDispatchInfo.Throw(error);
+        }
+    }
+
+    public int Channels { get; }
+
+    /// <summary>Linear gain applied from the next buffer on.</summary>
+    public float Gain
+    {
+        get => _gain;
+        set => _gain = value;
+    }
+
+    /// <summary>Frames that have reached the encoder (or, when monitoring, been processed).</summary>
+    public long Frames => Interlocked.Read(ref _frames);
+
+    /// <summary>Samples that were at or beyond full scale so far.</summary>
+    public long ClippedSamples => Interlocked.Read(ref _clipped);
+
+    /// <summary><see cref="Environment.TickCount64"/> of the latest clipped buffer, or 0 if none.</summary>
+    public long LastClipTicks => Interlocked.Read(ref _lastClipTicks);
+
+    public void OnAudio(ICaptureStream stream, ReadOnlySpan<float> interleaved)
+    {
+        if (interleaved.IsEmpty || _queue.IsAddingCompleted) return;
+        var copy = ArrayPool<float>.Shared.Rent(interleaved.Length);
+        interleaved.CopyTo(copy);
+        try
+        {
+            _queue.Add((copy, interleaved.Length));
+        }
+        catch (InvalidOperationException)
+        {
+            ArrayPool<float>.Shared.Return(copy); // completed between the check and the add
+        }
+    }
+
+    public void OnStreamEnded(ICaptureStream stream, Exception error) => _onStreamEnded(stream, error);
+
+    private void Run()
+    {
+        try
+        {
+            _encoder?.Start();
+        }
+        catch (Exception e)
+        {
+            _startError = e;
+            try { _encoder?.Abort(); } catch (Exception) { }
+            try { _encoder?.Dispose(); } catch (Exception) { }
+            _started.Set();
+            return;
+        }
+        _started.Set();
+
+        foreach (var (buffer, length) in _queue.GetConsumingEnumerable())
+        {
+            try
+            {
+                if (_failure is not null || _discard) continue;
+                var samples = buffer.AsSpan(0, length);
+                var clipped = Audio.Gain.Apply(samples, _gain);
+                if (clipped > 0)
+                {
+                    Interlocked.Add(ref _clipped, clipped);
+                    Interlocked.Exchange(ref _lastClipTicks, Environment.TickCount64);
+                }
+                _meter.Add(samples, Channels);
+                _analyzer.Push(samples, Channels);
+                _encoder?.Encode(samples);
+                Interlocked.Add(ref _frames, length / Channels);
+            }
+            catch (Exception e)
+            {
+                _failure = e;
+                _onEncoderFailed(e);
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(buffer);
+            }
+        }
+
+        // The end of the take, here for the same reason as the start.
+        var failure = _captureFailure ?? _failure;
+        if (_encoder is null)
+        {
+            _result = failure;
+            return;
+        }
+        if (_discard)
+        {
+            try { _encoder.Abort(); } catch (Exception) { }
+        }
+        else
+        {
+            _result = Takes.End(_encoder, failure, Frames);
+        }
+        try { _encoder.Dispose(); } catch (Exception) { }
+    }
+
+    /// <summary>
+    /// Clears the meters, as when capture pauses: a meter frozen at its last level would read as
+    /// sound arriving.
+    /// </summary>
+    public void ResetMeters()
+    {
+        _analyzer.Reset();
+        _meter.Reset();
+    }
+
+    /// <summary>
+    /// Processes everything still queued, then ends the take (see <see cref="Takes.End"/>): the
+    /// file is finalised even after an error, unless nothing was captured at all. Call once, after
+    /// the last capture stream has been disposed. Blocks for as long as finalising takes.
+    /// </summary>
+    /// <param name="captureFailure">Why capture ended, if it ended in an error.</param>
+    /// <returns>The error to report, or null for a clean finish.</returns>
+    public Exception? Complete(Exception? captureFailure)
+    {
+        if (_completed) throw new InvalidOperationException("Already completed.");
+        _completed = true;
+        _captureFailure = captureFailure;
+        _queue.CompleteAdding();
+        _thread.Join();
+        ResetMeters();
+        return _result;
+    }
+
+    /// <summary>Discards the take: stops processing and deletes the output.</summary>
+    public void Abort()
+    {
+        if (_completed) return;
+        _completed = true;
+        _discard = true;
+        _queue.CompleteAdding();
+        _thread.Join();
+        ResetMeters();
+    }
+
+    public void Dispose()
+    {
+        Abort();
+        _queue.Dispose();
+        _started.Dispose();
+    }
+}

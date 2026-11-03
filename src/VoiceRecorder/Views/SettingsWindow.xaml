@@ -1,0 +1,122 @@
+<Window x:Class="VoiceRecorder.App.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:VoiceRecorder.App.ViewModels"
+        Title="Settings" Width="640" Height="720" MinWidth="520" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Window.Resources>
+        <Style x:Key="ChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+            <Setter Property="IsEnabled" Value="{Binding IsEnabled}" />
+            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Padding="20,12" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="OK" Style="{StaticResource AccentButtonStyle}" MinWidth="96" IsDefault="True" Click="OnOk"
+                        IsEnabled="{Binding CanApply}" />
+                <Button Content="Cancel" MinWidth="96" Margin="8,0,0,0" IsCancel="True" />
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,16,20,16">
+
+                <!-- Defaults -->
+                <TextBlock Text="Recording defaults" Style="{StaticResource SectionTitle}" />
+                <TextBlock Style="{StaticResource Note}" Margin="0,2,0,10"
+                           Text="Each new recording starts from these. The Next recording panel can change them for a take without changing the defaults." />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="12" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Format" Style="{StaticResource FieldLabel}" />
+                        <ComboBox ItemsSource="{Binding Formats}" SelectedValuePath="Value" SelectedValue="{Binding Format}"
+                                  ItemContainerStyle="{StaticResource ChoiceItem}" HorizontalAlignment="Stretch" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Sample rate" Style="{StaticResource FieldLabel}" />
+                        <ComboBox ItemsSource="{Binding SampleRates}" SelectedValuePath="Value" SelectedValue="{Binding SampleRate}" HorizontalAlignment="Stretch" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="2">
+                        <TextBlock Text="Bitrate" Style="{StaticResource FieldLabel}" Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
+                        <ComboBox ItemsSource="{Binding Bitrates}" SelectedValuePath="Value" SelectedValue="{Binding BitrateKbps}" HorizontalAlignment="Stretch"
+                                  Visibility="{Binding ShowBitrate, Converter={StaticResource BoolToVis}}" />
+                        <TextBlock Text="Bit depth" Style="{StaticResource FieldLabel}" Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
+                        <ComboBox ItemsSource="{Binding BitDepths}" SelectedValuePath="Value" SelectedValue="{Binding BitDepth}" HorizontalAlignment="Stretch"
+                                  Visibility="{Binding ShowBitDepth, Converter={StaticResource BoolToVis}}" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="2" Grid.Column="2">
+                        <TextBlock Text="Channels" Style="{StaticResource FieldLabel}" />
+                        <ComboBox ItemsSource="{Binding ChannelChoices}" SelectedValuePath="Value" SelectedValue="{Binding Channels}" HorizontalAlignment="Stretch" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Processing -->
+                <TextBlock Text="Microphone processing" Style="{StaticResource SectionTitle}" Margin="0,24,0,0" />
+                <ItemsControl ItemsSource="{Binding Modes}" Margin="0,6,0,0">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:SettingsViewModel+ModeChoice}">
+                            <RadioButton GroupName="Mode" Margin="0,4" Checked="OnModeChecked" Tag="{Binding Value}" Loaded="OnModeLoaded">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Label}" />
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Note}" />
+                                </StackPanel>
+                            </RadioButton>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{Binding ModeNote}" Style="{StaticResource Note}" Margin="0,4,0,0" />
+
+                <!-- Files -->
+                <TextBlock Text="Files" Style="{StaticResource SectionTitle}" Margin="0,24,0,0" />
+                <TextBlock Text="Save folder" Style="{StaticResource FieldLabel}" Margin="0,8,0,4" />
+                <DockPanel>
+                    <Button x:Name="ChangeFolderButton" DockPanel.Dock="Right" Content="Change…" Margin="8,0,0,0" Click="OnChangeFolder" />
+                    <TextBox x:Name="FolderBox" Text="{Binding Folder, UpdateSourceTrigger=PropertyChanged}" />
+                </DockPanel>
+                <TextBlock x:Name="FolderLockedNote" Style="{StaticResource Note}" Margin="0,4,0,0" Visibility="Collapsed"
+                           Text="The folder can't be changed while recording." />
+
+                <TextBlock Text="File name pattern" Style="{StaticResource FieldLabel}" Margin="0,14,0,4" />
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Reset" Margin="8,0,0,0" Command="{Binding ResetPatternCommand}" />
+                    <TextBox Text="{Binding Pattern, UpdateSourceTrigger=PropertyChanged}" FontFamily="Cascadia Mono, Consolas" />
+                </DockPanel>
+                <TextBlock Text="{Binding PatternError}" Style="{StaticResource Warning}" Margin="0,4,0,0"
+                           Visibility="{Binding PatternError, Converter={StaticResource Present}}" />
+                <TextBlock Text="{Binding PatternPreview}" Style="{StaticResource Note}" Margin="0,4,0,0" />
+                <TextBlock Style="{StaticResource Note}" Margin="0,4,0,0"
+                           Text="Date and time codes: yyyy year, MM month, dd day, HH hour, mm minute, ss second. Put other text in single quotes, as in 'Lecture '." />
+
+                <CheckBox Margin="0,14,0,0" IsChecked="{Binding ReuseLast}">
+                    <StackPanel>
+                        <TextBlock Text="Start each recording with the previous recording's name" />
+                        <TextBlock Style="{StaticResource Note}"
+                                   Text="Handy for several takes of the same thing: repeated names get _2, _3, … rather than overwriting." />
+                    </StackPanel>
+                </CheckBox>
+
+                <TextBlock Text="Remembered file names" Style="{StaticResource FieldLabel}" Margin="0,14,0,4" />
+                <Border BorderThickness="1" CornerRadius="6" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" MaxHeight="180">
+                    <ListBox x:Name="Names" ItemsSource="{Binding RecentNames}" BorderThickness="0" Background="Transparent" MinHeight="40" />
+                </Border>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Content="Forget selected" Command="{Binding RemoveNameCommand}" CommandParameter="{Binding SelectedItem, ElementName=Names}" />
+                    <Button Content="Forget all" Margin="8,0,0,0" Command="{Binding ClearNamesCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -1,0 +1,304 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.IO;
+using System.Windows.Data;
+using System.Windows.Threading;
+using VoiceRecorder.App.Infrastructure;
+using VoiceRecorder.Files;
+
+namespace VoiceRecorder.App.ViewModels;
+
+/// <summary>One file in the recordings list.</summary>
+public sealed class RecordingItem : ViewModelBase
+{
+    private TimeSpan? _duration;
+    private bool _durationKnown;
+    private bool _isRecording;
+    private long _size;
+
+    public RecordingItem(FileInfo file)
+    {
+        Path = file.FullName;
+        Name = file.Name;
+        Modified = file.LastWriteTime;
+        _size = file.Length;
+        Type = file.Extension.TrimStart('.').ToUpperInvariant();
+    }
+
+    public string Path { get; }
+
+    public string Name { get; }
+
+    public string Type { get; }
+
+    public DateTime Modified { get; private set; }
+
+    public long Size
+    {
+        get => _size;
+        set
+        {
+            if (Set(ref _size, value)) Raise(nameof(SizeText));
+        }
+    }
+
+    public string SizeText => StorageInfo.FormatBytes(Size);
+
+    public string ModifiedText => Modified.ToString("g");
+
+    /// <summary>Set once known; null while unknown or unreadable.</summary>
+    public TimeSpan? Duration
+    {
+        get => _duration;
+        set
+        {
+            _duration = value;
+            _durationKnown = true;
+            Raise(nameof(Duration), nameof(DurationText), nameof(SortDuration));
+        }
+    }
+
+    public bool DurationKnown => _durationKnown;
+
+    /// <summary>For sorting: unknown lengths sort as zero.</summary>
+    public double SortDuration => _duration?.TotalSeconds ?? 0;
+
+    public string DurationText => IsRecording ? "Recording…" : !_durationKnown ? "…" : _duration is { } d ? StorageInfo.FormatClock(d) : "?";
+
+    /// <summary>True for the file a take is writing right now.</summary>
+    public bool IsRecording
+    {
+        get => _isRecording;
+        set
+        {
+            if (Set(ref _isRecording, value)) Raise(nameof(DurationText));
+        }
+    }
+
+    /// <summary>Same file, same size and time: its length need not be read again.</summary>
+    public bool SameAs(FileInfo f) => f.Length == Size && f.LastWriteTime == Modified;
+}
+
+/// <summary>
+/// The recordings in the save folder, kept current by watching the folder. Lengths are read in the
+/// background and cached by path, size and time, so a refresh doesn't re-read every file.
+/// </summary>
+public sealed class RecordingsViewModel : ViewModelBase, IDisposable
+{
+    private readonly Dispatcher _dispatcher;
+    private readonly DispatcherTimer _debounce;
+    private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, TimeSpan? Duration)> _durations = new(StringComparer.OrdinalIgnoreCase);
+    private FileSystemWatcher? _watcher;
+    private string _folder = "";
+    private string _filter = "";
+    private string? _recordingPath;
+    private RecordingItem? _selected;
+    private string? _error;
+
+    public RecordingsViewModel(Dispatcher dispatcher)
+    {
+        _dispatcher = dispatcher;
+        View = CollectionViewSource.GetDefaultView(Items);
+        View.Filter = o => o is RecordingItem r && (_filter.Length == 0 || r.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase));
+        View.SortDescriptions.Add(new SortDescription(nameof(RecordingItem.Modified), ListSortDirection.Descending));
+        _debounce = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (_, _) =>
+        {
+            _debounce!.Stop();
+            Refresh();
+        }, dispatcher);
+        _debounce.Stop();
+    }
+
+    public ObservableCollection<RecordingItem> Items { get; } = [];
+
+    public ICollectionView View { get; }
+
+    public RecordingItem? Selected
+    {
+        get => _selected;
+        set => Set(ref _selected, value);
+    }
+
+    /// <summary>Only names containing this are shown.</summary>
+    public string Filter
+    {
+        get => _filter;
+        set
+        {
+            if (!Set(ref _filter, value ?? "")) return;
+            View.Refresh();
+            Raise(nameof(SummaryText));
+        }
+    }
+
+    public string Folder => _folder;
+
+    public string FolderName => string.IsNullOrEmpty(_folder) ? "" : System.IO.Path.GetFileName(_folder.TrimEnd('\\')) is { Length: > 0 } n ? n : _folder;
+
+    /// <summary>Why the folder can't be listed, or null.</summary>
+    public string? Error
+    {
+        get => _error;
+        private set => Set(ref _error, value);
+    }
+
+    public string SummaryText
+    {
+        get
+        {
+            var shown = Items.Where(i => View.Filter(i)).ToList();
+            var bytes = shown.Sum(i => i.Size);
+            var count = shown.Count == 1 ? "1 recording" : $"{shown.Count} recordings";
+            return shown.Count == 0 ? (Items.Count == 0 ? "No recordings yet" : "No matches") : $"{count} · {StorageInfo.FormatBytes(bytes)}";
+        }
+    }
+
+    /// <summary>Files appeared, went or changed in the folder.</summary>
+    public event Action? FilesChanged;
+
+    /// <summary>Starts listing and watching <paramref name="folder"/>.</summary>
+    public void SetFolder(string folder)
+    {
+        if (string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase) && _watcher is not null) return;
+        _folder = folder;
+        _watcher?.Dispose();
+        _watcher = null;
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                _watcher = new FileSystemWatcher(folder)
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    IncludeSubdirectories = false,
+                };
+                FileSystemEventHandler changed = (_, _) => ScheduleRefresh();
+                _watcher.Created += changed;
+                _watcher.Deleted += changed;
+                _watcher.Changed += changed;
+                _watcher.Renamed += (_, _) => ScheduleRefresh();
+                _watcher.Error += (_, _) => ScheduleRefresh();
+                _watcher.EnableRaisingEvents = true;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            AppLog.Error($"Can't watch {folder}", e);
+        }
+        Raise(nameof(Folder), nameof(FolderName));
+        Refresh();
+    }
+
+    /// <summary>Marks the file a take is writing (null when none), so the list shows it as in progress.</summary>
+    public void SetRecording(string? path)
+    {
+        _recordingPath = path;
+        foreach (var item in Items) item.IsRecording = string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase);
+        if (path is null) Refresh();
+    }
+
+    private void ScheduleRefresh() => _dispatcher.BeginInvoke(() =>
+    {
+        _debounce.Stop();
+        _debounce.Start();
+    });
+
+    /// <summary>Re-lists the folder, keeping items (and their selection) that are unchanged.</summary>
+    public void Refresh()
+    {
+        List<FileInfo> files;
+        try
+        {
+            files = Directory.Exists(_folder)
+                ? new DirectoryInfo(_folder).EnumerateFiles().Where(f => RecordingInfo.AudioExtensions.Contains(f.Extension)).ToList()
+                : [];
+            Error = Directory.Exists(_folder) || string.IsNullOrEmpty(_folder) ? null : "This folder doesn't exist yet. It will be created when you record.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            files = [];
+            Error = $"Can't read this folder: {e.Message}";
+        }
+
+        var byPath = files.ToDictionary(f => f.FullName, StringComparer.OrdinalIgnoreCase);
+        for (var i = Items.Count - 1; i >= 0; i--)
+            if (!byPath.TryGetValue(Items[i].Path, out var f) || !Items[i].SameAs(f) && !Items[i].IsRecording)
+                Items.RemoveAt(i);
+        var present = Items.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
+        var toProbe = new List<RecordingItem>();
+        foreach (var f in files)
+        {
+            if (present.TryGetValue(f.FullName, out var existing))
+            {
+                existing.Size = f.Length;
+                continue;
+            }
+            var item = new RecordingItem(f) { IsRecording = string.Equals(f.FullName, _recordingPath, StringComparison.OrdinalIgnoreCase) };
+            if (_durations.TryGetValue(f.FullName, out var cached) && cached.Size == f.Length && cached.Modified == f.LastWriteTime)
+                item.Duration = cached.Duration;
+            else if (!item.IsRecording)
+                toProbe.Add(item);
+            Items.Add(item);
+        }
+        Raise(nameof(SummaryText));
+        FilesChanged?.Invoke();
+        if (toProbe.Count > 0) _ = ProbeAsync(toProbe);
+    }
+
+    private async Task ProbeAsync(List<RecordingItem> items)
+    {
+        foreach (var item in items)
+        {
+            var path = item.Path;
+            var duration = await Task.Run(() => RecordingInfo.Duration(path));
+            _durations[path] = (item.Size, item.Modified, duration);
+            item.Duration = duration;
+        }
+    }
+
+    // --- file operations --------------------------------------------------------------------
+
+    /// <summary>Renames a recording, keeping its extension. Returns why it couldn't, or null.</summary>
+    public string? Rename(RecordingItem item, string newBaseName)
+    {
+        if (FileNaming.Validate(newBaseName) is { } problem) return problem;
+        var target = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(item.Path)!, newBaseName.Trim() + System.IO.Path.GetExtension(item.Path));
+        if (string.Equals(target, item.Path, StringComparison.Ordinal)) return null;
+        if (File.Exists(target) && !string.Equals(target, item.Path, StringComparison.OrdinalIgnoreCase))
+            return $"There is already a file called {System.IO.Path.GetFileName(target)}.";
+        try
+        {
+            File.Move(item.Path, target);
+            AppLog.Info($"Renamed {item.Path} to {target}");
+            Refresh();
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+    }
+
+    /// <summary>Sends recordings to the Recycle Bin. Returns why it couldn't, or null.</summary>
+    public string? Delete(IEnumerable<RecordingItem> items)
+    {
+        foreach (var item in items.ToList())
+        {
+            try
+            {
+                RecycleBin.Send(item.Path);
+                AppLog.Info($"Deleted {item.Path} (Recycle Bin)");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Refresh();
+                return e.Message;
+            }
+        }
+        Refresh();
+        return null;
+    }
+
+    public void Dispose() => _watcher?.Dispose();
+}

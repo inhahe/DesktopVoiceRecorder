@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Everything that isn't UI: the capture engine, the encoders, device handling,
+    settings and the rules that tie them together. The WPF project only presents it.
+  -->
+  <PropertyGroup>
+    <RootNamespace>VoiceRecorder</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="VoiceRecorder.Tests" />
+  </ItemGroup>
+
+</Project>
