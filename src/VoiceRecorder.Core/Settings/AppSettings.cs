@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using VoiceRecorder.Audio;
@@ -32,9 +33,9 @@ public sealed class AppSettings
     public int WavBitDepth { get; set; } = 16;
 
     /// <summary>
-    /// What the next-recording panel was last set to, so it comes back as it was left; null until it
-    /// first changes, and in files from before it was kept, when the panel starts from the defaults.
-    /// Read through <see cref="NextRecordingSpec"/>.
+    /// The next-recording panel's own choice, so it comes back as it was left; null while it follows
+    /// the defaults (and in files from before it was kept), when it starts from whatever they are by
+    /// then. Read through <see cref="NextRecordingSpec"/>.
     /// </summary>
     public StoredSpec? NextRecording { get; set; }
 
@@ -136,8 +137,13 @@ public sealed class AppSettings
             : DefaultSpec(catalog);
 
     /// <summary><paramref name="spec"/> snapped onto what its format's encoder accepts; the format must be available.</summary>
-    private static AudioFormatSpec Valid(EncoderCatalog catalog, AudioFormatSpec spec) =>
-        catalog.For(spec.Format).Resolve(spec with { Channels = Math.Clamp(spec.Channels, 1, 2) });
+    private static AudioFormatSpec Valid(EncoderCatalog catalog, AudioFormatSpec spec)
+    {
+        var caps = catalog.For(spec.Format);
+        // Resolve passes a spec for an unavailable format through unchecked, to fail only at start.
+        Debug.Assert(caps.IsAvailable, $"{spec.Format} can't be recorded here: the caller falls back first");
+        return caps.Resolve(spec with { Channels = Math.Clamp(spec.Channels, 1, 2) });
+    }
 
     /// <summary>Stores <paramref name="spec"/> as the defaults.</summary>
     public void SetDefaults(AudioFormatSpec spec)
@@ -165,10 +171,11 @@ public sealed class AppSettings
 /// <summary>
 /// A spec as the settings file holds it: the format by its id ("wav"), as the defaults keep theirs.
 /// The bitrate and the bit depth are both kept whichever the format is, as the picker keeps them, so
-/// after a restart a switch to a compressed format still gets the bitrate last chosen, and one to
-/// WAV the bit depth.
+/// a choice of the panel's switched to a compressed format after a restart still gets the bitrate
+/// last chosen, and one switched to WAV the bit depth. <see cref="FormatId"/> is null when a
+/// hand-edited file leaves it out.
 /// </summary>
-public sealed record StoredSpec(string FormatId, int SampleRate, int Channels, int BitrateKbps, int BitDepth)
+public sealed record StoredSpec(string? FormatId, int SampleRate, int Channels, int BitrateKbps, int BitDepth)
 {
     public static StoredSpec From(AudioFormatSpec spec) =>
         new(spec.Format.Id(), spec.SampleRate, spec.Channels, spec.BitrateKbps, spec.BitDepth);

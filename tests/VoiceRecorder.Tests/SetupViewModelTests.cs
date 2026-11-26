@@ -149,7 +149,53 @@ public class SetupViewModelTests : IDisposable
         Assert.Equal(AudioFormat.Opus, settings.DefaultFormat);
 
         next.ResetToDefaultsCommand.Execute(null);
-        Assert.False(Make(settings).DiffersFromDefaults); // a reset is remembered too
+        Assert.Null(settings.NextRecording); // following the defaults, not holding a copy of them
+        Assert.False(Make(settings).DiffersFromDefaults);
+    }
+
+    /// <summary>
+    /// The panel showing the defaults during a take follows a Settings change only once the take
+    /// ends; a run that ends first (a crash, a power cut) still starts the next one from the new defaults.
+    /// </summary>
+    [Fact]
+    public void A_defaults_change_during_a_take_survives_the_run_ending_first()
+    {
+        var settings = Settings();
+        settings.DefaultFormat = AudioFormat.Opus;
+        var setup = Make(settings);
+        setup.Picker.Format = AudioFormat.Wav;
+        setup.ResetToDefaultsCommand.Execute(null); // back at the defaults, after having had a choice of its own
+        setup.Lock("Take.opus");
+
+        var before = settings.DefaultSpec(Catalog);
+        settings.SetDefaults(new AudioFormatSpec(AudioFormat.Wav, 48000, 1, 128, 24)); // Settings, OK
+        setup.OnSettingsChanged(before);
+        Assert.Equal(AudioFormat.Opus, setup.Spec.Format); // still describing the take
+
+        var next = Make(settings); // the run ended without the take's end
+        Assert.Equal(new AudioFormatSpec(AudioFormat.Wav, 48000, 1, 128, 24), next.Spec);
+        Assert.False(next.DiffersFromDefaults);
+    }
+
+    /// <summary>
+    /// A panel left at the defaults is stored as "the defaults", not as what they resolved to on this
+    /// run: the default format unavailable then (a Windows N without the Media Feature Pack) and
+    /// available next time, the panel is at the real defaults.
+    /// </summary>
+    [Fact]
+    public void A_panel_left_at_the_defaults_follows_them_when_the_encoders_change()
+    {
+        var settings = Settings(); // the defaults are M4A, which Catalog can't record: WAV stands in
+        var setup = Make(settings);
+        setup.Picker.Format = AudioFormat.Opus;
+        setup.ResetToDefaultsCommand.Execute(null);
+        Assert.Equal(AudioFormat.Wav, setup.Spec.Format);
+
+        var withAac = new EncoderCatalog([FormatCapabilities.Wav(), FormatCapabilities.Opus(),
+            new FormatCapabilities(AudioFormat.M4a, [new EncoderMode(44100, 1, 128), new EncoderMode(48000, 1, 128)])]);
+        var next = new SetupViewModel(settings, withAac, () => [], () => InputSelection.Automatic, () => _now);
+        Assert.Equal(AudioFormat.M4a, next.Spec.Format);
+        Assert.False(next.DiffersFromDefaults);
     }
 
     [Fact]

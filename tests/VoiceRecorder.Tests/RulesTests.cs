@@ -151,7 +151,7 @@ public class CapabilitiesTests
         Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
         settings.NextRecording = new StoredSpec("flac", 16000, 1, 32, 16);
         Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
-        settings.NextRecording = new StoredSpec(null!, 16000, 1, 32, 16); // the property missing from the file
+        settings.NextRecording = new StoredSpec(null, 16000, 1, 32, 16); // the property missing from the file
         Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
     }
 }

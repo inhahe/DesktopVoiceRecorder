@@ -867,9 +867,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     /// <summary>The Settings window changed the settings; <paramref name="oldDefaults"/> is what the defaults were.</summary>
     public void OnSettingsApplied(AudioFormatSpec oldDefaults, string oldFolder)
     {
-        Save();
         _recorder.CaptureMode = _settings.CaptureMode;
         Setup.OnSettingsChanged(oldDefaults);
+        Save(); // once the panel has followed new defaults, so the file never holds one without the other
         if (!string.Equals(oldFolder, _settings.EffectiveSaveDirectory, StringComparison.OrdinalIgnoreCase))
         {
             Setup.OnFolderChanged();

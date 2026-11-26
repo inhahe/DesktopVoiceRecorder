@@ -65,7 +65,8 @@ public sealed class FormatCapabilities
     /// <remarks>
     /// This is the one place a stored or chosen value is made valid, applied wherever one can enter
     /// a recording: a format change in the next-recording panel, the defaults in Settings, and the
-    /// defaults as loaded (they can come from an older build, or a machine with other encoders).
+    /// defaults and the panel's last spec as loaded (they can come from an older build, or a machine
+    /// with other encoders).
     /// </remarks>
     public AudioFormatSpec Resolve(AudioFormatSpec wanted)
     {

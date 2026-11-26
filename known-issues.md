@@ -93,6 +93,20 @@ through Windows' policy interface, which looks to the app exactly like an unplug
 - The system-wide shortcuts pressed on a real keyboard. They were exercised by posting the message
   Windows sends for them, and a taken combination by holding it from another process first.
 
+## Settings are written on the UI thread
+
+`MainViewModel.Save` writes `settings.json` (`SettingsStore.Save`: a temporary file, then a move)
+on the UI thread: when the input changes, a take starts, Settings is applied, the window closes,
+and a second after the gain or the next-recording panel stops changing. Everything else that can
+wait on a drive runs off that thread (design.md, *Threads*), because a share that has dropped
+takes the OS's timeout, tens of seconds. `%APPDATA%` is normally local, so this only bites where
+it is redirected to a server (roaming profiles with folder redirection): there the window would
+freeze for the timeout while the server is unreachable.
+
+The fix: serialize on the UI thread (a snapshot, so nothing races the settings object), and hand
+the text to one background writer that keeps only the latest; exit (`Dispose`, the session
+ending) waits for the pending write. A failure is logged, as now.
+
 ## The storage estimate is approximate
 
 Free space divided by bytes per second: exact for WAV, nominal for the lossy formats (container

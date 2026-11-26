@@ -202,15 +202,29 @@ public sealed class SetupViewModel : ViewModelBase
     public AudioFormatSpec Spec => Picker.Spec;
 
     /// <summary>
-    /// The format changed and is in the settings, so the panel comes back as it was left next time;
-    /// the owner saves them. Raised for every change, many in a row while a list is being stepped through.
+    /// What the next run's panel starts with has been written to the settings (see
+    /// <see cref="StoreSpec"/>); the owner saves them. Raised on every change of the spec or the
+    /// defaults, many in a row while a list is being stepped through.
     /// </summary>
     public event Action? SpecStored;
 
+    /// <summary>
+    /// Writes what the next run's panel starts with: null while the panel follows the defaults, so
+    /// that run starts from them as they are then, resolved for its encoders; else the panel's own
+    /// choice. A panel locked for a take that was showing the defaults when Settings changed them is
+    /// following them too, though it moves to them only once the take ends: a run cut short before
+    /// then must not bring the old defaults back as a choice of the panel's.
+    /// </summary>
+    private void StoreSpec()
+    {
+        var follows = !DiffersFromDefaults || _defaultsBeforeLock is { } old && Normalised(Spec) == Normalised(old);
+        _settings.NextRecording = follows ? null : StoredSpec.From(Spec);
+        SpecStored?.Invoke();
+    }
+
     private void OnSpecChanged()
     {
-        _settings.NextRecording = StoredSpec.From(Spec);
-        SpecStored?.Invoke();
+        StoreSpec();
         Raise(nameof(Spec), nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
         RaiseNameDerived();
         RaiseAdvice();
@@ -243,6 +257,7 @@ public sealed class SetupViewModel : ViewModelBase
     private void MakeDefaults()
     {
         _settings.SetDefaults(Spec);
+        StoreSpec();
         DefaultsChanged?.Invoke();
         RaiseDefaults();
     }
@@ -262,6 +277,7 @@ public sealed class SetupViewModel : ViewModelBase
         if (IsLocked)
         {
             _defaultsBeforeLock ??= oldDefaults;
+            StoreSpec();
             RaiseDefaults();
             return;
         }
@@ -271,6 +287,7 @@ public sealed class SetupViewModel : ViewModelBase
     private void ApplySettings(AudioFormatSpec oldDefaults)
     {
         Picker.Spec = Normalised(Spec) == Normalised(oldDefaults) ? _settings.DefaultSpec(_catalog) : Spec;
+        StoreSpec(); // a choice kept may now be the defaults, and then follows them
         // A name the app chose starts again under the new settings (reuse turned off, the remembered
         // names forgotten, a new pattern); one the user typed or picked from the list is kept.
         if (_nameIsAppChoice) ResetName();

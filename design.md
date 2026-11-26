@@ -135,10 +135,15 @@ desktop the same choices sit in the window beside the recorder (`SetupViewModel`
 visible while recording and between takes.
 
 - **Sticky, with the defaults one click away.** The panel starts from the defaults and keeps what
-  you set for further takes, which is what several takes in a row want, and for the next run: every
-  change of its spec is written to `AppSettings.NextRecording` (`SpecStored`), which the owner saves
-  a second after the last one, or at exit. On start it is read through `NextRecordingSpec`, made
-  valid like the defaults; none stored, or a format this machine can't record, gives the defaults.
+  you set for further takes, which is what several takes in a row want, and for the next run.
+  `AppSettings.NextRecording` holds its own choice, or null while it follows the defaults, so a
+  panel left at them starts from them as they are next time, resolved for that run's encoders, not
+  as a copy that goes stale. `StoreSpec` rewrites it whenever the spec or the defaults change,
+  during a take too: a panel that was showing the defaults Settings changed then still follows
+  them, though it moves only when the take ends, so a run cut short first doesn't bring the old
+  ones back as its choice. The owner saves a second after the last change (`SpecStored`), at
+  exit, and straight away for Settings and "Make these the defaults". On start it is read through
+  `NextRecordingSpec`, made valid like the defaults; a format this machine can't record gives them.
   "Reset to defaults" and "Make these the defaults" appear only when it differs from them. A
   Settings change moves a panel that was still showing the old defaults, whether it was left that
   way in this run or the last; one you had changed keeps its choices, made valid again.
@@ -175,7 +180,7 @@ accepts; rate and bitrate lists are derived from it. Combinations, not independe
 Windows' WMA encoder offers each bitrate only at some rates and channel counts.
 `FormatCapabilities.Resolve` snaps a wanted spec onto it (channels, then rate, then bitrate) and is
 applied wherever a spec can enter a recording: a format change in the panel, the defaults in
-Settings, and the defaults as loaded.
+Settings, and the defaults and the panel's last spec as loaded.
 
 | Format | Written by | Accepted modes |
 |---|---|---|
@@ -680,7 +685,7 @@ once the window has a handle and again after Settings.
 | `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open, opens past the limit and the device leaving the list each ending the retrying), a failing spectrum not ending the take, disposing mid-monitoring and mid-take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
-| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates, the format coming back as it was left after a restart (a reset included) and still following or ignoring a Settings change as before. |
+| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates, the format coming back as it was left after a restart (a reset included) and still following or ignoring a Settings change as before, a defaults change made during a take kept by a run that ends before the take does, a panel left at the defaults following them when the encoders differ next time. |
 | `MainViewModelTests` | The main window's view model on a running dispatcher: the panel's format saved a second after a change, or at exit, and the next run's panel starting from it. |
 | `RepairTests` | Unfinished recordings told from finished ones, and made whole: a WMA cut off mid-take (its corrected header written out, then seekable), an M4A left in fragments (rewritten as a plain MP4), a WAV whose sizes were never written (filled in, its samples unchanged, a stray byte dropped), each as long as before, read back as its own type though named `.repairing`; an M4A as a crash leaves it (copied mid-take) repaired too; finished WMA, M4A and WAV not marked. |
 | `RecordingsViewModelTests` | Renaming (the extension kept, never overwriting, a change of case alone, a name Windows won't take, the list following at once, a row renamed before its length was read measured); leftover copies swept: an M4A rewrite's once stale, a repair's only while its recording is there; a repair's swap failing halfway putting the recording back, and one that can't keeping the copy. |
