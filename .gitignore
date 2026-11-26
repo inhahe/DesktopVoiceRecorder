@@ -9,3 +9,6 @@ TestResults/
 # Built executables copied to the project root by build.bat
 /VoiceRecorder.exe
 /VoiceRecorder-*.zip
+
+# release.bat's staging folder (kept by a dry run)
+/dist/

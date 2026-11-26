@@ -20,6 +20,7 @@ that breaks settings or files.
 | Command | What it does |
 |---|---|
 | `build.bat` | Runs the tests, then publishes `VoiceRecorder.exe` (framework-dependent, single file) to the project folder. `build.bat self-contained` bundles the runtime. |
+| `release.bat` | Publishes the current version as a GitHub release at `inhahe/DesktopVoiceRecorder`, tagged `v<Version>`, with `VoiceRecorder.exe` (.NET built in) and `VoiceRecorderNF.exe` (needs the .NET 10 Desktop Runtime). Refuses a version already released, uncommitted tracked changes and an unpushed branch, so bump, commit and push first; runs the tests. `release.bat dry-run` does everything but publish and leaves the exes in `dist\`. |
 | `dotnet test` | The tests. They use Windows' real AAC and WMA encoders, so they need Media Foundation. |
 | `tools\MakeIcon` | `dotnet run` there regenerates `src\VoiceRecorder\Assets\VoiceRecorder.ico`. |
 

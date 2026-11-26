@@ -3,8 +3,20 @@
 A no-frills voice recorder for Windows that records to **WAV**, **M4A (AAC)**, **Opus** or **WMA**,
 lets you pick the exact format, sample rate and bitrate for each recording, and saves into any folder
 you choose. It is the desktop sibling of the Android
-[Voice Recorder](../mobile%20voice%20recorder/README.md): the same features, with a window laid out
-for a desktop rather than a phone.
+[Voice Recorder](https://github.com/inhahe/VoiceRecorder): the same features, with a window laid
+out for a desktop rather than a phone.
+
+## Download
+
+From [Releases](https://github.com/inhahe/DesktopVoiceRecorder/releases), either of two builds of
+the same app:
+
+- **VoiceRecorder.exe** has .NET built in: download it and run it, with nothing to install.
+- **VoiceRecorderNF.exe** ("no framework") is much smaller, but needs the
+  [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64). Without it,
+  Windows says so when the app starts and offers the download page.
+
+Both keep their settings in the same place, so you can switch from one to the other.
 
 ## Features
 
@@ -147,8 +159,9 @@ work anywhere once turned on in Settings.
 ## Requirements
 
 - Windows 10 or 11, 64-bit.
-- The [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (or build it
-  self-contained; see below).
+- For `VoiceRecorderNF.exe`, or a `build.bat` build, the
+  [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). `VoiceRecorder.exe`
+  from Releases, and `build.bat self-contained`, have it built in.
 - WMA and AAC use Windows' own Media Foundation encoders. Windows "N" editions ship without Media
   Foundation until the Media Feature Pack is installed; there, those formats are listed but disabled.
 
