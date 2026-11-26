@@ -3,7 +3,9 @@ rem Builds Voice Recorder: runs the tests, then publishes VoiceRecorder.exe into
 rem   build.bat                 framework-dependent single file (needs the .NET 10 Desktop Runtime)
 rem   build.bat self-contained  bundles the runtime (bigger, needs nothing installed)
 setlocal
-cd /d "%~dp0"
+rem pushd, not cd /d: started from a \\server\share path, cd /d can't enter it and
+rem cmd carries on in C:\Windows; pushd maps the share to a drive letter.
+pushd "%~dp0" || exit /b 1
 
 set "SELFCONTAINED=false"
 if /i "%~1"=="self-contained" set "SELFCONTAINED=true"
@@ -13,7 +15,7 @@ dotnet test tests\VoiceRecorder.Tests\VoiceRecorder.Tests.csproj -c Release --no
 if errorlevel 1 (
     echo.
     echo TESTS FAILED - nothing was published.
-    exit /b 1
+    goto :fail
 )
 
 echo.
@@ -22,10 +24,22 @@ dotnet publish src\VoiceRecorder\VoiceRecorder.csproj -c Release -r win-x64 --se
 if errorlevel 1 (
     echo.
     echo PUBLISH FAILED.
-    exit /b 1
+    goto :fail
 )
 
 copy /y publish\VoiceRecorder.exe VoiceRecorder.exe >nul
+if errorlevel 1 (
+    echo.
+    echo COPY FAILED - is VoiceRecorder.exe running? The new one is in publish\.
+    goto :fail
+)
 echo.
 echo Built %~dp0VoiceRecorder.exe
+popd
 endlocal
+exit /b 0
+
+:fail
+popd
+endlocal
+exit /b 1
