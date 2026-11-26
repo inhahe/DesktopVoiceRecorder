@@ -16,9 +16,9 @@ for a desktop rather than a phone.
   (96 kHz in stereo at 320 kbps). Changing format moves the chosen rate and bitrate to the nearest
   ones the new format supports rather than failing.
 - **Next recording panel:** the name and format of the next take are always on screen, beside the
-  recorder. They start from your defaults (set in **Settings**) and stay as you set them for further
-  takes; **Reset to defaults** and **Make these the defaults** say which is which. Defaults changed
-  during a recording apply once it ends.
+  recorder. They start from your defaults (set in **Settings**) and stay as you set them, for
+  further takes and the next time you start the app; **Reset to defaults** and **Make these the
+  defaults** say which is which. Defaults changed during a recording apply once it ends.
 - **File names:** each recording is named before it starts, never after. The panel previews the
   file that will actually be written (*"Will save as Interview_3.m4a"*). A pattern in Settings
   makes fresh timestamped names (`'Recording_'yyyyMMdd_HHmmss` by default); a timestamp name you

@@ -15,8 +15,9 @@ namespace VoiceRecorder.App.ViewModels;
 /// <remarks>
 /// <para>The desktop counterpart of the Android app's pre-record dialog. On a phone a dialog before
 /// every take made sense; on a desktop the same choices sit in the window, always visible. They
-/// start from the defaults in Settings and stay as set until changed or reset, so several takes in
-/// a row keep their format; "Reset to defaults" and "Make these the defaults" say which is which.</para>
+/// start from the defaults in Settings and stay as set until changed or reset, for further takes and
+/// after a restart (<see cref="AppSettings.NextRecording"/>); "Reset to defaults" and "Make these the
+/// defaults" say which is which.</para>
 /// <para>While a take is in progress the panel describes it and is locked; Settings changes made
 /// meanwhile reach it when the take ends.</para>
 /// </remarks>
@@ -58,7 +59,7 @@ public sealed class SetupViewModel : ViewModelBase
         _selection = selection;
         _now = now ?? (() => DateTime.Now);
         _fileExists = fileExists ?? File.Exists;
-        Picker = new FormatPickerViewModel(catalog, settings.DefaultSpec(catalog));
+        Picker = new FormatPickerViewModel(catalog, settings.NextRecordingSpec(catalog));
         Picker.SpecChanged += OnSpecChanged;
         FixRateCommand = new RelayCommand(FixRate, () => RateWarningFix is not null && !IsLocked);
         ResetToDefaultsCommand = new RelayCommand(() => Picker.Spec = _settings.DefaultSpec(_catalog), () => CanResetToDefaults);
@@ -200,8 +201,16 @@ public sealed class SetupViewModel : ViewModelBase
 
     public AudioFormatSpec Spec => Picker.Spec;
 
+    /// <summary>
+    /// The format changed and is in the settings, so the panel comes back as it was left next time;
+    /// the owner saves them. Raised for every change, many in a row while a list is being stepped through.
+    /// </summary>
+    public event Action? SpecStored;
+
     private void OnSpecChanged()
     {
+        _settings.NextRecording = StoredSpec.From(Spec);
+        SpecStored?.Invoke();
         Raise(nameof(Spec), nameof(DiffersFromDefaults), nameof(CanResetToDefaults), nameof(DefaultsText));
         RaiseNameDerived();
         RaiseAdvice();

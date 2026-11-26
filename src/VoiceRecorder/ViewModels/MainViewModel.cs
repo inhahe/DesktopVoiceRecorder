@@ -148,6 +148,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             Save();
         }, dispatcher);
         _saveSoon.Stop();
+        Setup.SpecStored += SaveSoon;
 
         RebuildInputItems();
         CheckPrivacy();
@@ -743,8 +744,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (db == _recorder.GainDb) return;
             _recorder.GainDb = db;
             _settings.GainDb = db;
-            _saveSoon.Stop();
-            _saveSoon.Start();
+            SaveSoon();
             Raise(nameof(GainDb), nameof(GainLabel));
             RelayCommand.Refresh();
         }
@@ -888,6 +888,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         {
             AppLog.Error("Saving settings failed", e);
         }
+    }
+
+    /// <summary>
+    /// Saves once changes stop for a second: for settings that change in quick runs (the gain
+    /// slider, a format list stepped through with the arrow keys). Exiting saves anything still waiting.
+    /// </summary>
+    private void SaveSoon()
+    {
+        _saveSoon.Stop();
+        _saveSoon.Start();
     }
 
     // --- privacy --------------------------------------------------------------------------------

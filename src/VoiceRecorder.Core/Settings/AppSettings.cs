@@ -31,6 +31,13 @@ public sealed class AppSettings
     /// <summary>Bits per sample for WAV recordings: 16 or 24.</summary>
     public int WavBitDepth { get; set; } = 16;
 
+    /// <summary>
+    /// What the next-recording panel was last set to, so it comes back as it was left; null until it
+    /// first changes, and in files from before it was kept, when the panel starts from the defaults.
+    /// Read through <see cref="NextRecordingSpec"/>.
+    /// </summary>
+    public StoredSpec? NextRecording { get; set; }
+
     /// <summary>Software input gain in dB, applied live (see <see cref="Gain"/>).</summary>
     public int GainDb { get; set; }
 
@@ -114,9 +121,23 @@ public sealed class AppSettings
     public AudioFormatSpec DefaultSpec(EncoderCatalog catalog)
     {
         var format = catalog.For(DefaultFormat).IsAvailable ? DefaultFormat : catalog.FirstAvailable();
-        var wanted = new AudioFormatSpec(format, DefaultSampleRate, Math.Clamp(Channels, 1, 2), DefaultBitrateKbps, WavBitDepth);
-        return catalog.For(format).Resolve(wanted);
+        return Valid(catalog, new AudioFormatSpec(format, DefaultSampleRate, Channels, DefaultBitrateKbps, WavBitDepth));
     }
+
+    /// <summary>
+    /// What the next-recording panel starts with: <see cref="NextRecording"/> made valid for this
+    /// machine, as <see cref="DefaultSpec"/> is. The defaults when none is stored, or when its format
+    /// is unknown or can't be recorded here: those, rather than some other format at the stored
+    /// rate, are what the panel would offer anyway.
+    /// </summary>
+    public AudioFormatSpec NextRecordingSpec(EncoderCatalog catalog) =>
+        NextRecording is { } stored && AudioFormats.FromId(stored.FormatId) is { } format && catalog.For(format).IsAvailable
+            ? Valid(catalog, new AudioFormatSpec(format, stored.SampleRate, stored.Channels, stored.BitrateKbps, stored.BitDepth))
+            : DefaultSpec(catalog);
+
+    /// <summary><paramref name="spec"/> snapped onto what its format's encoder accepts; the format must be available.</summary>
+    private static AudioFormatSpec Valid(EncoderCatalog catalog, AudioFormatSpec spec) =>
+        catalog.For(spec.Format).Resolve(spec with { Channels = Math.Clamp(spec.Channels, 1, 2) });
 
     /// <summary>Stores <paramref name="spec"/> as the defaults.</summary>
     public void SetDefaults(AudioFormatSpec spec)
@@ -139,6 +160,18 @@ public sealed class AppSettings
     /// <summary>Documents\Voice Recordings.</summary>
     public static string DefaultSaveDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Voice Recordings");
+}
+
+/// <summary>
+/// A spec as the settings file holds it: the format by its id ("wav"), as the defaults keep theirs.
+/// The bitrate and the bit depth are both kept whichever the format is, as the picker keeps them, so
+/// after a restart a switch to a compressed format still gets the bitrate last chosen, and one to
+/// WAV the bit depth.
+/// </summary>
+public sealed record StoredSpec(string FormatId, int SampleRate, int Channels, int BitrateKbps, int BitDepth)
+{
+    public static StoredSpec From(AudioFormatSpec spec) =>
+        new(spec.Format.Id(), spec.SampleRate, spec.Channels, spec.BitrateKbps, spec.BitDepth);
 }
 
 /// <summary>Where the main window was, in device-independent pixels.</summary>

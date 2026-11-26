@@ -31,7 +31,7 @@ MainWindow ──binds──> MainViewModel ──owns──> Recorder ──own
 - **Settings is the only persistence.** `AppSettings` is plain data in
   `%APPDATA%\VoiceRecorder\settings.json`, saved through a temporary file and a move so a crash
   mid-save leaves the old file. Getters that feed the recorder normalise (`DefaultSpec`,
-  `ClampedGainDb`), so a hand-edited or old file can't reach it out of range.
+  `NextRecordingSpec`, `ClampedGainDb`), so a hand-edited or old file can't reach it out of range.
 
 ## Threads
 
@@ -135,9 +135,13 @@ desktop the same choices sit in the window beside the recorder (`SetupViewModel`
 visible while recording and between takes.
 
 - **Sticky, with the defaults one click away.** The panel starts from the defaults and keeps what
-  you set for further takes, which is what several takes in a row want. "Reset to defaults" and
-  "Make these the defaults" appear only when it differs from them. A Settings change moves a panel
-  that was still showing the old defaults; one you had changed keeps its choices, made valid again.
+  you set for further takes, which is what several takes in a row want, and for the next run: every
+  change of its spec is written to `AppSettings.NextRecording` (`SpecStored`), which the owner saves
+  a second after the last one, or at exit. On start it is read through `NextRecordingSpec`, made
+  valid like the defaults; none stored, or a format this machine can't record, gives the defaults.
+  "Reset to defaults" and "Make these the defaults" appear only when it differs from them. A
+  Settings change moves a panel that was still showing the old defaults, whether it was left that
+  way in this run or the last; one you had changed keeps its choices, made valid again.
   The name works the same way: one the app chose (a timestamp, or the remembered name) starts again
   under the new settings, so turning name reuse off takes effect at once; one the user typed or
   picked from the ▾ list, its fresh timestamp included, is kept.
@@ -676,7 +680,8 @@ once the window has a handle and again after Settings.
 | `RecorderTests` | The recorder through a fake backend: unplug/replug, the user's pause surviving a reconnect, Automatic following the default, reopening a reconfigured device, the flaky-device limit, retrying a device that failed to open, "Stay paused" holding through a reconnect, failures keeping the take, an empty take leaving nothing, a take that can't start removing its reserved file, an empty file after a failed finish not kept, the report's size, `StopNow` returning the window to idle (and notifying nobody from the fatal-error path), a listed device lost during the open retried and then reported (a take started on one starting paused, retrying flagged until the tries run out, a successful open, opens past the limit and the device leaving the list each ending the retrying), a failing spectrum not ending the take, disposing mid-monitoring and mid-take, low disk (checked off the owning thread), gain and clipping, monitoring (waiting for a device lost during the open, reporting one that won't open or keeps dropping out, retrying on restart). |
 | `RecorderApartmentTests` | A take driven from an STA thread with the real AAC encoder. |
 | `BackgroundQueryTests` | A stuck query holding one thread with only the latest question answered, a repeated question keeping the answer in hand, a failing query (or error sink) not stopping the next, and an apply failure told apart from the query's. |
-| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates. |
+| `SetupViewModelTests` | The next-recording panel: timestamp names renewed at the take, typed and remembered names kept, a settings change renewing a name the app chose but keeping a typed or picked one (even a pick of the name already shown), settings changed during a take waiting for its end, format changes landing on accepted rates, the format coming back as it was left after a restart (a reset included) and still following or ignoring a Settings change as before. |
+| `MainViewModelTests` | The main window's view model on a running dispatcher: the panel's format saved a second after a change, or at exit, and the next run's panel starting from it. |
 | `RepairTests` | Unfinished recordings told from finished ones, and made whole: a WMA cut off mid-take (its corrected header written out, then seekable), an M4A left in fragments (rewritten as a plain MP4), a WAV whose sizes were never written (filled in, its samples unchanged, a stray byte dropped), each as long as before, read back as its own type though named `.repairing`; an M4A as a crash leaves it (copied mid-take) repaired too; finished WMA, M4A and WAV not marked. |
 | `RecordingsViewModelTests` | Renaming (the extension kept, never overwriting, a change of case alone, a name Windows won't take, the list following at once, a row renamed before its length was read measured); leftover copies swept: an M4A rewrite's once stale, a repair's only while its recording is there; a repair's swap failing halfway putting the recording back, and one that can't keeping the copy. |
 | `M4aTests` | A copy of a take mid-recording (what a crash leaves) playing, with its length read from the fragments and a seek in it; a take cut off inside its first fragment's audio of unknown length rather than 0, and not marked for repair; a take never finished left playable; a finished take a plain MP4 whose click is still where it was recorded; a rewrite that can't be made leaving a playable fragmented file; a rewrite that hangs given up on. |
@@ -689,7 +694,7 @@ once the window has a handle and again after Settings.
 | `TrayIconTests` | The icon's pixels: straight alpha, the badge in its corner per state, the rest untouched. |
 | `RecordingInfoRobustnessTests` | A damaged Ogg tail doesn't fool (or crash) the length reader. |
 | `InputDevicesTests` | Matching, the pause/resume table, labels, the rate advice (and its disjointness), mono detection, and which capture errors count as a lost device. |
-| `RulesTests` | Format specs and capabilities, gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old, a later lower one outliving it; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
+| `RulesTests` | Format specs and capabilities, the stored defaults and next-recording spec made valid (a hand-edited rate or channel count, a format unknown or unavailable here), gain, file naming, storage text, the settings store, capture modes, the analyzer (a steady tone held; a short sound at full height, a falling bar at its latest analysis and the bars falling alike whatever the buffer size; the bars holding between analyses; an unread rise dropped once old, a later lower one outliving it; sound right after a reset counting like sound later; analyses per second, letting go, and window overlap alike at every rate) and FFT, the level meter. |
 
 The fake backend and fake encoder make the recorder's rules testable without hardware; the
 encoder tests use the real encoders, so they need Windows with Media Foundation. What can't be

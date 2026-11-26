@@ -121,6 +121,39 @@ public class CapabilitiesTests
         settings.DefaultFormat = AudioFormat.Opus;
         Assert.Equal(48000, settings.DefaultSpec(catalog).SampleRate); // 44.1 isn't an Opus rate
     }
+
+    [Fact]
+    public void The_next_recording_starts_from_the_defaults_until_the_panel_stores_one()
+    {
+        var catalog = new EncoderCatalog([FormatCapabilities.Wav(), FormatCapabilities.Opus()]);
+        var settings = new AppSettings { DefaultFormat = AudioFormat.Opus, DefaultSampleRate = 24000, DefaultBitrateKbps = 64 };
+        Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
+
+        settings.NextRecording = new StoredSpec("wav", 96000, 2, 64, 24);
+        Assert.Equal(new AudioFormatSpec(AudioFormat.Wav, 96000, 2, 64, 24), settings.NextRecordingSpec(catalog));
+    }
+
+    [Fact]
+    public void A_stored_next_recording_is_made_valid_like_the_defaults()
+    {
+        var catalog = new EncoderCatalog([FormatCapabilities.Wav(), FormatCapabilities.Opus()]);
+        var settings = new AppSettings { DefaultFormat = AudioFormat.Wav, DefaultSampleRate = 22050 };
+
+        settings.NextRecording = new StoredSpec("opus", 44100, 7, 100, 16); // a hand-edited file
+        var spec = settings.NextRecordingSpec(catalog);
+        Assert.Equal(AudioFormat.Opus, spec.Format);
+        Assert.Equal(48000, spec.SampleRate);
+        Assert.Equal(2, spec.Channels);
+        Assert.Equal(96, spec.BitrateKbps);
+
+        // A format this machine can't record, or a newer build's, gives the defaults, not that format's rate in another.
+        settings.NextRecording = new StoredSpec("wma", 16000, 1, 32, 16);
+        Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
+        settings.NextRecording = new StoredSpec("flac", 16000, 1, 32, 16);
+        Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
+        settings.NextRecording = new StoredSpec(null!, 16000, 1, 32, 16); // the property missing from the file
+        Assert.Equal(settings.DefaultSpec(catalog), settings.NextRecordingSpec(catalog));
+    }
 }
 
 public class GainTests
@@ -293,11 +326,13 @@ public class SettingsStoreTests
         var store = new SettingsStore(dir.File("s.json"));
         var s = new AppSettings { DefaultFormat = AudioFormat.Opus, GainDb = 6, Input = new InputSelection("{id}", "Mic"), CaptureMode = CaptureMode.Raw };
         s.RememberBaseName("Interview");
+        s.NextRecording = new StoredSpec("wav", 48000, 1, 192, 24);
         store.Save(s);
 
         var back = store.Load(out var problem);
         Assert.Null(problem);
         Assert.Equal(AudioFormat.Opus, back.DefaultFormat);
+        Assert.Equal(new StoredSpec("wav", 48000, 1, 192, 24), back.NextRecording);
         Assert.Equal(6, back.GainDb);
         Assert.Equal(new InputSelection("{id}", "Mic"), back.Input);
         Assert.Equal(CaptureMode.Raw, back.CaptureMode);

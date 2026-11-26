@@ -131,6 +131,50 @@ public class SetupViewModelTests : IDisposable
     }
 
     [Fact]
+    public void The_format_comes_back_as_it_was_left()
+    {
+        var settings = Settings();
+        settings.DefaultFormat = AudioFormat.Opus;
+        var setup = Make(settings);
+        var stored = 0;
+        setup.SpecStored += () => stored++;
+        setup.Picker.Format = AudioFormat.Wav;
+        setup.Picker.SampleRate = 96000;
+        setup.Picker.BitDepth = 24;
+        Assert.Equal(3, stored); // each change reaches the settings for the owner to save
+
+        var next = Make(settings); // the next run, over the settings as saved
+        Assert.Equal(new AudioFormatSpec(AudioFormat.Wav, 96000, 1, 128, 24), next.Spec);
+        Assert.True(next.DiffersFromDefaults); // still the panel's own choice, the defaults untouched
+        Assert.Equal(AudioFormat.Opus, settings.DefaultFormat);
+
+        next.ResetToDefaultsCommand.Execute(null);
+        Assert.False(Make(settings).DiffersFromDefaults); // a reset is remembered too
+    }
+
+    [Fact]
+    public void A_restarted_panel_keeps_its_own_choice_through_a_settings_change()
+    {
+        var settings = Settings();
+        settings.DefaultFormat = AudioFormat.Opus;
+        Make(settings).Picker.Format = AudioFormat.Wav;
+
+        var next = Make(settings);
+        var before = settings.DefaultSpec(Catalog);
+        settings.DefaultBitrateKbps = 64;
+        next.OnSettingsChanged(before);
+        Assert.Equal(AudioFormat.Wav, next.Spec.Format);
+
+        // One that was showing the defaults when the app closed follows them, as it would have before.
+        next.ResetToDefaultsCommand.Execute(null);
+        var restarted = Make(settings);
+        before = settings.DefaultSpec(Catalog);
+        settings.DefaultBitrateKbps = 32;
+        restarted.OnSettingsChanged(before);
+        Assert.Equal(32, restarted.Spec.BitrateKbps);
+    }
+
+    [Fact]
     public async Task The_preview_looks_the_suffix_up_off_the_owning_thread()
     {
         using var gate = new ManualResetEventSlim();

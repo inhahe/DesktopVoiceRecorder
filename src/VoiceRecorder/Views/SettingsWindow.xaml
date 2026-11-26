@@ -22,7 +22,7 @@
                 <!-- Defaults -->
                 <TextBlock Text="Recording defaults" Style="{StaticResource SectionTitle}" />
                 <TextBlock Style="{StaticResource Note}" Margin="0,2,0,10"
-                           Text="Each new recording starts from these. The Next recording panel can change them for a take without changing the defaults." />
+                           Text="The Next recording panel starts from these, and its Reset to defaults comes back to them. What you change in the panel stays there, from one run to the next, without changing these." />
                 <c:FormatPickerView DataContext="{Binding Defaults}" />
 
                 <!-- Processing -->
